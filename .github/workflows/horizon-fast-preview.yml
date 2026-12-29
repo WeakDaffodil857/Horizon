@@ -1,0 +1,94 @@
+name: horizon-fast-preview
+on:
+  push:
+    paths: ['.github/workflows/horizon-fast-preview.yml']
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.repository == 'WeakDaffodil857/Horizon' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [personal]
+    env:
+      EDITION: ${{ matrix.edition }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - name: Local Gemma and Horizon
+        run: |
+          sudo mkdir -p /mnt/models
+          docker run -d --name llm --memory=14g -v /mnt/models:/root/.ollama -p 127.0.0.1:11434:11434 -e OLLAMA_CONTEXT_LENGTH=8192 ollama/ollama:latest
+          uv sync --frozen --no-dev
+          docker exec llm ollama pull gemma4:12b >/tmp/pull 2>&1 || { tail -c 400 /tmp/pull; exit 1; }
+      - name: Fictional story only, no delivery
+        run: |
+          .venv/bin/python -u - <<'PY'
+          import asyncio,json,os,html
+          from datetime import datetime,timezone
+          from pathlib import Path
+          from src.models import AIConfig, ContentItem
+          import time,httpx
+          from src.models import ProcessingResult,ClassificationResult,ContentAnalysis
+          class Local:
+              async def complete(self,system,user,temperature=0,**kwargs):
+                  async with httpx.AsyncClient(timeout=600) as c:
+                      r=await c.post('http://127.0.0.1:11434/api/chat',json=dict(model='gemma4:12b',messages=[dict(role='system',content=system),dict(role='user',content=user)],stream=False,think=False,format='json',options=dict(num_ctx=4096,num_predict=950,temperature=0)))
+                      r.raise_for_status()
+                      data=r.json()
+                      print('TOKENS',data['prompt_eval_count'],data['eval_count'],data['done_reason'])
+                      return data['message']['content']
+          from src.ai.enricher import ContentEnricher
+          from src.processing.profiles import ProfileRegistry
+          def registry(personal, reader):
+              profile=ProfileRegistry.load(Path('profiles'),'tech-news').get('tech-news')
+              for b in profile.definition.enrichment.blocks: b.tools=[]
+              if personal:
+                  from dataclasses import replace
+                  from src.processing.profiles import ProfileBlock
+                  profile.definition.enrichment.blocks=[ProfileBlock(id=k,primary=k=='summary') for k in ('summary','impact','personal')]
+                  profile=replace(profile,analysis_prompt="",
+                      enrichment_prompt="""Пиши по-русски для утреннего дайджеста. Заголовок сообщает конкретное изменение. Три обязательных блока по порядку. summary — Что произошло (2–4 предложения, сохрани числа, условия, ограничения и источник заявления). impact — Почему это важно (практический эффект и границы доказанного). personal — Что это значит лично для тебя (обратись на ты, предложи конкретную проверку для задач читателя, не придумывай его обстоятельства). Используй только факты из публикации. Не выдавай один тест за общую производительность. Не выдумывай цены, даты и сравнения. Не указывай баллы. Не переноси цифры теста на компьютер читателя. Не вычисляй проценты. Укажи, что проверять на одинаковых настройках. Не повторяй одно и то же. Профиль читателя: """+reader)
+              return ProfileRegistry({profile.id:profile},profile.id)
+          def render(item, sources):
+              art=item.processing.artifacts['ru']
+              labels={'summary':'Что произошло','impact':'Почему это важно','personal':'Что это значит лично для тебя'}
+
+              parts=['<b>'+html.escape(art.title)+'</b>']
+              for b in art.blocks:
+                  parts.append('<b>'+html.escape(labels.get(b.id,b.title))+'</b>\n'+html.escape(b.content))
+              parts.append('Источники — '+' · '.join(f'<a href="{html.escape(url)}">{html.escape(name)}</a>' for name,url in sources if url.startswith('https://')))
+              return '\n\n'.join(parts)
+          async def main():
+              personal=os.environ['EDITION']=='personal'
+              profiles=registry(personal,'Вымышленный читатель монтирует видео на ноутбуке, часто экспортирует ролики в H.265.')
+              client=Local()
+              sources=[('Лаборатория','https://example.org/a'),('Технообзор','https://example.org/b')]
+              item=ContentItem(id='telegram:demo:1',source_type='telegram',title='Компания Лира представила процессор Лира N',url=sources[0][1],published_at=datetime.now(timezone.utc),profile='tech-news',
+                  content='Лаборатория. Компания Лира представила чип Лира N для ноутбуков. В тесте производителя экспорт одного проекта 4K в H.265 занял 8 минут вместо 10 на Лира S при одинаковых настройках. Технообзор. Независимых тестов нет. Данных об автономности, других кодеках и цене пока нет.')
+              start=time.monotonic()
+              item.processing=ProcessingResult(classification=ClassificationResult(profile=item.profile,method='source_override'),analysis=ContentAnalysis(reason='Source profile',summary=item.title))
+              for n in range(2):
+                  t=time.monotonic()
+                  await ContentEnricher(client,profiles,['ru']).enrich_batch([item])
+                  print('TIME',n,round(time.monotonic()-t,2))
+                  art=item.processing.artifacts['ru']
+                  print('PREVIEW',json.dumps(render(item,sources),ensure_ascii=False))
+                  assert 'значимость' not in render(item,sources).lower()
+              art=item.processing.artifacts['ru']
+              if personal: assert [b.id for b in art.blocks]==['summary','impact','personal']
+              result=render(item,sources)
+              print('RESULT',json.dumps(result,ensure_ascii=False))
+              assert len(result)<4096 and result.count('<a href=')==2
+          asyncio.run(main())
+          PY
