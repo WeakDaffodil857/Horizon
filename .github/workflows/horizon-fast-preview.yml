@@ -39,7 +39,7 @@ jobs:
           from pathlib import Path
           from src.models import AIConfig, ContentItem
           import time,httpx
-          from src.models import ProcessingResult,ClassificationResult,ContentAnalysis
+          from src.ai.analyzer import ContentAnalyzer
           class Local:
               async def complete(self,system,user,temperature=0,**kwargs):
                   async with httpx.AsyncClient(timeout=600) as c:
@@ -57,8 +57,8 @@ jobs:
                   from dataclasses import replace
                   from src.processing.profiles import ProfileBlock
                   profile.definition.enrichment.blocks=[ProfileBlock(id=k,primary=k=='summary') for k in ('summary','impact','personal')]
-                  profile=replace(profile,analysis_prompt="",
-                      enrichment_prompt="""Пиши по-русски для утреннего дайджеста. Заголовок сообщает конкретное изменение. Три обязательных блока по порядку. summary — Что произошло (2–4 предложения, сохрани числа, условия, ограничения и источник заявления). impact — Почему это важно (практический эффект и границы доказанного). personal — Что это значит лично для тебя (обратись на ты, предложи конкретную проверку для задач читателя, не придумывай его обстоятельства). Используй только факты из публикации. Не выдавай один тест за общую производительность. Не выдумывай цены, даты и сравнения. Не указывай баллы. Не переноси цифры теста на компьютер читателя. Не вычисляй проценты. Укажи, что проверять на одинаковых настройках. Не повторяй одно и то же. Профиль читателя: """+reader)
+                  profile=replace(profile,analysis_prompt="Кратко перескажи факты, укажи тематические теги. Внутренний приоритет 0–10 по применимости к задачам читателя, новизне и достоверности. Косметические изменения без влияния на работу 0–2. Профиль читателя: "+reader,
+                      enrichment_prompt="""Пиши по-русски для утреннего дайджеста. Заголовок сообщает конкретное изменение. Три обязательных блока по порядку. summary — Что произошло (2–4 предложения, сохрани числа, условия, ограничения и источник заявления). impact — Почему это важно (практический эффект и границы доказанного). personal — Что это значит лично для тебя (обратись на ты, предложи конкретную проверку для задач читателя, не придумывай его обстоятельства). Используй только факты из публикации. Не выдавай один тест за общую производительность. Не выдумывай цены, даты и сравнения. Не указывай баллы. Не переноси цифры теста на компьютер читателя. Не вычисляй проценты. Для сравнения скорости нужен один и тот же проект при одинаковых настройках. Не связывай косметические изменения с производительностью. Не повторяй одно и то же. Профиль читателя: """+reader)
               return ProfileRegistry({profile.id:profile},profile.id)
           def render(item, sources):
               art=item.processing.artifacts['ru']
@@ -76,19 +76,32 @@ jobs:
               sources=[('Лаборатория','https://example.org/a'),('Технообзор','https://example.org/b')]
               item=ContentItem(id='telegram:demo:1',source_type='telegram',title='Компания Лира представила процессор Лира N',url=sources[0][1],published_at=datetime.now(timezone.utc),profile='tech-news',
                   content='Лаборатория. Компания Лира представила чип Лира N для ноутбуков. В тесте производителя экспорт одного проекта 4K в H.265 занял 8 минут вместо 10 на Лира S при одинаковых настройках. Технообзор. Независимых тестов нет. Данных об автономности, других кодеках и цене пока нет.')
+              other=ContentItem(id='telegram:demo:2',source_type='telegram',title='Новый значок приложения Палитра',url='https://example.org/c',published_at=datetime.now(timezone.utc),profile='tech-news',content='В приложении Палитра для выбора цветов поменяли только цвет значка с серого на синий. Функции и расположение кнопок остались прежними.')
+              links={item.id:sources,other.id:[('Палитра','https://example.org/c')]}
+              items=[other,item]
               start=time.monotonic()
-              item.processing=ProcessingResult(classification=ClassificationResult(profile=item.profile,method='source_override'),analysis=ContentAnalysis(reason='Source profile',summary=item.title))
-              for n in range(2):
-                  t=time.monotonic()
-                  await ContentEnricher(client,profiles,['ru']).enrich_batch([item])
-                  print('TIME',n,round(time.monotonic()-t,2))
-                  art=item.processing.artifacts['ru']
-                  print('PREVIEW',json.dumps(render(item,sources),ensure_ascii=False))
-                  assert 'значимость' not in render(item,sources).lower()
-              art=item.processing.artifacts['ru']
-              if personal: assert [b.id for b in art.blocks]==['summary','impact','personal']
-              result=render(item,sources)
-              print('RESULT',json.dumps(result,ensure_ascii=False))
-              assert len(result)<4096 and result.count('<a href=')==2
+              await ContentAnalyzer(client,profiles).analyze_batch(items)
+              print('ANALYSIS_SECONDS',round(time.monotonic()-start,1))
+              def priority(x):
+                  s=x.processing.analysis.score
+                  return -1 if s is None else s
+              for x in items:
+                  a=x.processing.analysis
+                  assert a.score is not None and a.summary.strip() and a.tags
+                  print('DETAIL',x.id,a.summary,a.tags)
+              items.sort(key=priority,reverse=True)
+              assert items==[item,other] and priority(item)>priority(other)
+              t=time.monotonic()
+              await ContentEnricher(client,profiles,['ru']).enrich_batch(items)
+              print('WRITING_SECONDS',round(time.monotonic()-t,1))
+              import re
+              for x in items:
+                  art=x.processing.artifacts['ru']
+                  assert [b.id for b in art.blocks]==['summary','impact','personal']
+                  result=render(x,links[x.id])
+                  print('PREVIEW',json.dumps(result,ensure_ascii=False))
+                  assert not re.search(r'значимость|\d\s*/\s*10\b|\d\s+из\s+10\b',result,re.I)
+                  assert len(result)<4096 and result.count('<a href=')==len(links[x.id])
+              print('PASS',len(items))
           asyncio.run(main())
           PY
