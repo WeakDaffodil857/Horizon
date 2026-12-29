@@ -1,0 +1,60 @@
+name: Horizon RSS
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '35 3 * * *'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/horizon-rss.yml']
+permissions:
+  contents: read
+jobs:
+  collect:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Fetch public headlines with Horizon
+        run: |
+          uv run --python 3.12 --frozen python - <<'PY'
+          import asyncio, json, httpx
+          from datetime import datetime, timedelta, timezone
+          from src.scrapers.rss import RSSScraper, RSSSourceConfig
+
+          feeds = {
+              "OpenAI": "https://openai.com/news/rss.xml",
+              "Apple": "https://developer.apple.com/news/rss/news.rss",
+              "GitHub": "https://github.blog/feed/",
+              "UX": "https://www.smashingmagazine.com/feed/",
+              "Product": "https://www.mindtheproduct.com/feed/",
+              "TechCrunch": "https://techcrunch.com/feed/",
+              "Fintech": "https://techcrunch.com/category/fintech/feed/",
+              "Habr": "https://habr.com/ru/rss/articles/?fl=ru",
+              "Career": "https://habr.com/ru/rss/hubs/career/articles/?fl=ru",
+          }
+
+          async def main():
+              sources = [RSSSourceConfig(name=k, url=v, profile="tech-news")
+                         for k, v in feeds.items()]
+              async with httpx.AsyncClient(follow_redirects=True, timeout=20) as client:
+                  result = await RSSScraper(sources, client).fetch(
+                      datetime.now(timezone.utc) - timedelta(hours=26))
+              seen = set()
+              for item in result.items:
+                  url = str(item.url)
+                  if url.startswith("https://") and url not in seen:
+                      seen.add(url)
+                      print("RSS_ITEM", json.dumps([str(item.published_at),
+                            item.title[:220], url], ensure_ascii=True))
+              print("RSS_COUNT", len(seen))
+              if not seen:
+                  raise SystemExit("No fresh items")
+
+          asyncio.run(main())
+          PY
