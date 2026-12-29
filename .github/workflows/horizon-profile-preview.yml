@@ -1,0 +1,81 @@
+name: horizon-profile-preview
+on:
+  push:
+    paths: ['.github/workflows/horizon-profile-preview.yml']
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.repository == 'WeakDaffodil857/Horizon' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [standard, personal]
+    env:
+      EDITION: ${{ matrix.edition }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - name: Local Gemma and Horizon
+        run: |
+          sudo mkdir -p /mnt/models
+          docker run -d --name llm --memory=14g -v /mnt/models:/root/.ollama -p 127.0.0.1:11434:11434 -e OLLAMA_CONTEXT_LENGTH=8192 ollama/ollama:latest
+          uv sync --frozen --no-dev
+          docker exec llm ollama pull gemma4:12b >/tmp/pull 2>&1 || { tail -c 400 /tmp/pull; exit 1; }
+      - name: Fictional story only, no delivery
+        run: |
+          .venv/bin/python -u - <<'PY'
+          import asyncio,json,os,html
+          from datetime import datetime,timezone
+          from pathlib import Path
+          from src.models import AIConfig, ContentItem
+          from src.ai.client import create_ai_client
+          from src.ai.analyzer import ContentAnalyzer
+          from src.ai.enricher import ContentEnricher
+          from src.processing.profiles import ProfileRegistry
+          def registry(personal, reader):
+              profile=ProfileRegistry.load(Path('profiles'),'tech-news').get('tech-news')
+              for b in profile.definition.enrichment.blocks: b.tools=[]
+              if personal:
+                  from dataclasses import replace
+                  from src.processing.profiles import ProfileBlock
+                  profile.definition.enrichment.blocks=[ProfileBlock(id=k,primary=k=='summary') for k in ('summary','impact','personal')]
+                  profile=replace(profile,analysis_prompt="""Оцени полезность публикации для читателя от 0 до 10. Учитывай применимость, новизну и достоверность. Реклама получает 0. Не добавляй сведений вне публикации. Профиль читателя: """+reader,
+                      enrichment_prompt="""Пиши по-русски для утреннего дайджеста. Заголовок сообщает конкретное изменение. Три обязательных блока по порядку. summary — Что произошло (2–4 предложения, сохрани числа, условия, ограничения и источник заявления). impact — Почему это важно (практический эффект и границы доказанного). personal — Что это значит лично для тебя (обратись на ты, предложи конкретную проверку для задач читателя, не придумывай его обстоятельства). Используй только факты из публикации. Не выдавай один тест за общую производительность. Не выдумывай цены, даты и сравнения. Не повторяй одно и то же. Профиль читателя: """+reader)
+              return ProfileRegistry({profile.id:profile},profile.id)
+          def render(item, sources):
+              art=item.processing.artifacts['ru']
+              labels={'summary':'Что произошло','impact':'Почему это важно','personal':'Что это значит лично для тебя'}
+              score=item.processing.analysis.score
+              parts=['<b>'+html.escape(art.title)+'</b>',f'Значимость — {score:g}/10']
+              for b in art.blocks:
+                  parts.append('<b>'+html.escape(labels.get(b.id,b.title))+'</b>\n'+html.escape(b.content))
+              parts.append('Источники — '+' · '.join(f'<a href="{html.escape(url)}">{html.escape(name)}</a>' for name,url in sources if url.startswith('https://')))
+              return '\n\n'.join(parts)
+          async def main():
+              personal=os.environ['EDITION']=='personal'
+              profiles=registry(personal,'Вымышленный читатель монтирует видео на ноутбуке, часто экспортирует ролики в H.265.')
+              client=create_ai_client(AIConfig(provider='ollama',model='gemma4:12b',api_key_env='OLLAMA_API_KEY',base_url='http://127.0.0.1:11434/v1',languages=['ru'],temperature=0,max_tokens=1600))
+              sources=[('Лаборатория','https://example.org/a'),('Технообзор','https://example.org/b')]
+              item=ContentItem(id='telegram:demo:1',source_type='telegram',title='Компания Лира представила процессор Лира N',url=sources[0][1],published_at=datetime.now(timezone.utc),profile='tech-news',
+                  content='Лаборатория. Компания Лира представила чип Лира N для ноутбуков. В тесте производителя экспорт одного проекта 4K в H.265 занял 8 минут вместо 10 на Лира S при одинаковых настройках. Технообзор. Независимых тестов нет. Данных об автономности, других кодеках и цене пока нет.')
+              await ContentAnalyzer(client,profiles).analyze_batch([item])
+              print('ANALYSIS',item.processing.analysis)
+              assert item.processing.analysis.score is not None
+              await ContentEnricher(client,profiles,['ru']).enrich_batch([item])
+              art=item.processing.artifacts['ru']
+              if personal: assert [b.id for b in art.blocks]==['summary','impact','personal']
+              result=render(item,sources)
+              print('RESULT',json.dumps(result,ensure_ascii=False))
+              assert len(result)<4096 and result.count('<a href=')==2
+          asyncio.run(main())
+          PY
