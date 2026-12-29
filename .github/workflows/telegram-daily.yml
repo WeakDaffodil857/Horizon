@@ -95,17 +95,97 @@ jobs:
                   time.sleep(1)
               raise ValueError("limit")
           
-          def format_item(row, detailed):
-              stamp,name,num,body,media=row
-              url=f"https://t.me/{name}/{num}"
-              text=" ".join(body.split()) or "Медиапубликация"
-              limit=1250 if detailed else 280
-              if len(text)>limit:
-                  first=text[:limit]
-                  cut=max(first.rfind(". "),first.rfind("! "),first.rfind("? "))
-                  text=first[:cut+1] if cut>limit//2 else first.rsplit(" ",1)[0]+"…"
-              clock=stamp.astimezone(msk).strftime("%H:%M")
-              return f'<a href="{url}">@{name} · {clock}</a>\n'+html.escape(text),url if media else None
+          from collections import Counter
+          from math import log
+          stop=set("что это для как уже или при под над его она они будет были было есть все еще также только после этом этой года году который которые может могут стал стало можно сегодня вчера теперь пока более около перед если когда чем российский сообщил сообщает заявили рассказали данным словам подписаться канал новости".split())
+          
+          def words(s):
+              return {w[:6] for w in re.findall(r"[а-яa-z0-9]+",s.lower().replace("ё","е"))
+                      if len(w)>=3 and w not in stop and not w.isdigit()}
+          
+          def sentences(body):
+              body=re.sub(r"https?://\S+|@\w+|#\w+","",body)
+              chunks=re.split(r"\n+|(?<=[.!?])\s+(?=[А-ЯЁA-Z0-9])",body)
+              return [s.strip(" •\t") for s in chunks if len(s.strip())>=12 and
+                      not re.search(r"подписывай|подписаться|прислать новость|читать далее|подробнее по ссылке",s,re.I)]
+          
+          def shorten(s,limit):
+              if len(s)<=limit: return s
+              return s[:limit-1].rsplit(" ",1)[0].rstrip(",;:— ")+"…"
+          
+          def digest(sections,end,missing):
+              docs=[]
+              freq=Counter()
+              for category,rows in sections.items():
+                  for stamp,name,num,body,media in rows:
+                      parts=sentences(body)
+                      if not parts: continue
+                      keys=words(" ".join(parts)[:450])
+                      if not keys: continue
+                      docs.append((category,stamp,name,num,media,parts,keys))
+                      freq.update(keys)
+              weight={k:1+log((len(docs)+1)/(v+1)) for k,v in freq.items()}
+              def mass(keys): return sum(weight[k] for k in keys)
+              def sim(a,b):
+                  both=a&b
+                  if a==b: return 1
+                  if len(both)<3: return 0
+                  return mass(both)/(mass(a)*mass(b))**0.5
+              clusters=[]
+              for d in sorted(docs,key=lambda d:d[1],reverse=True):
+                  score,index=max(((sim(d[6],c[0][6]),i) for i,c in enumerate(clusters)),default=(0,0))
+                  if score>=0.44: clusters[index].append(d)
+                  else: clusters.append([d])
+              def rank(c):
+                  return (len({d[2] for d in c}),min(4,len(c)),
+                          bool(re.search(r"\d",c[0][5][0])),c[0][1])
+              buckets={k:[] for k in sections}
+              for c in sorted(clusters,key=rank,reverse=True):
+                  category=next((d[0] for d in c if d[0]=="Технологии"),c[0][0])
+                  buckets[category].append(c)
+              def render(c,limit):
+                  common=Counter(k for d in c for k in d[6])
+                  candidates=[]
+                  for d in c:
+                      for i,s in enumerate(d[5][:6]):
+                          keys=words(s)&d[6]
+                          if not keys: continue
+                          value=sum(weight[k]*common[k] for k in keys)/(len(keys)**0.65)
+                          value*=1.35 if i==0 else 1
+                          if s.endswith("?"): value*=0.35
+                          if len(s)>limit: value*=0.75
+                          candidates.append((value,d,s))
+                  _,d,s=max(candidates,key=lambda x:x[0],default=(0,c[0],c[0][5][0]))
+                  if limit>200:
+                      for detail in d[5][:5]:
+                          if detail!=s and len(detail)+len(s)+2<=limit and len(words(detail)-words(s))>=3:
+                              s=s.rstrip()+(" " if s.endswith((".","!","?")) else ". ")+detail
+                              break
+                  url=f"https://t.me/{d[2]}/{d[3]}"
+                  label="Фото/видео" if d[4] else "Пост"
+                  return html.escape(shorten(s,limit))+f' <a href="{url}">{label}</a>',url if d[4] else None
+              lines=[end.strftime("<b>Итоги дня · %d.%m</b>")]
+              preview=None
+              leads=[v[0] for v in buckets.values() if v]
+              if leads:
+                  lines.append("\n<b>Главное</b>")
+                  for c in sorted(leads,key=rank,reverse=True)[:2]:
+                      line,url=render(c,255 if any(d[0]=="Технологии" for d in c) else 175)
+                      lines.append("• "+line)
+                      preview=preview or url
+                      for v in buckets.values():
+                          if v and v[0] is c: v.pop(0)
+              for category,count,limit in [("Технологии",4,255),("Новости",2,130),("Инвестиции",1,150),("Музыка",1,115)]:
+                  if not buckets[category]: continue
+                  lines.append("\n<b>"+category+"</b>")
+                  for c in buckets[category][:count]:
+                      line,url=render(c,limit)
+                      lines.append("• "+line)
+                      preview=preview or url
+              if not docs: lines.append("Нет доступных текстовых публикаций.")
+              lines.append(f"\nПостов после фильтра: {sum(map(len,sections.values()))} · Тем: ≈{len(clusters)}")
+              if missing: lines.append("Неполные данные: "+", ".join(missing))
+              return "\n".join(lines),preview
           
           msk=dt.timezone(dt.timedelta(hours=3))
           def main():
@@ -129,25 +209,11 @@ jobs:
                       sections[title].extend(rows.values())
                       print(name,len(rows),flush=True)
                       time.sleep(1)
-              total=sum(map(len,sections.values()))
-              head="Проверка Horizon" if test else "Horizon · "+end.strftime("%d.%m")+" · 08:00 МСК"
-              report=f"<b>{head}</b>\nЗа 24 часа после фильтра — {total} публикаций.\n"
-              report+="\n".join(f"{k} · {len(v)}" for k,v in sections.items())
-              if missing: report+="\nНеполные данные: "+", ".join(missing)
-              if test: report+="\nЭто проверка связи без рассылки постов."
-              send(report,silent=False)
+              report,preview=digest(sections,end,missing)
               if not test:
-                  for title,rows in sections.items():
-                      header=f"<b>{title}</b>\n\n"
-                      batch=""
-                      for row in sorted(rows,reverse=True):
-                          text,url=format_item(row,title=="Технологии")
-                          if batch and (url or len(batch)+len(text)>1800):
-                              send(header+batch)
-                              batch=""
-                          if url: send(header+text,url)
-                          else: batch+=text+"\n\n"
-                      if batch: send(header+batch)
+                  send(report,url=preview,silent=False)
+              else:
+                  print("Dry run: summary generated, no delivery")
               if missing: raise SystemExit("Incomplete channel coverage")
           
           if __name__=="__main__": main()
