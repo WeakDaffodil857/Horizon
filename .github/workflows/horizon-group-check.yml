@@ -81,24 +81,25 @@ jobs:
           from functools import lru_cache
           @lru_cache(None)
           def forms(word):
-              return {p.normal_form for p in morph.parse(word.lower()) if p.score>.02}
+              return {p.normal_form for p in morph.parse(word.lower())}
           def signature(s):
               ent=re.findall('«([А-Яа-яЁё]+)»',s)
               if len(ent)!=1:return None
               words=re.findall(r'[а-яё]{3,}',re.sub('«[^»]+»','',s).lower())
               terms=set()
               for word in words:
-                  p=morph.parse(word)[0]
-                  if p.tag.POS=='NOUN' and p.normal_form not in ('рубль','год','день','месяц','неделя','час','минута','тысяча','миллион'):terms.add(p.normal_form)
+                  for p in morph.parse(word):
+                      if p.tag.POS=='NOUN' and p.normal_form not in ('рубль','год','день','месяц','неделя','час','минута','тысяча','миллион'):terms.add(p.normal_form)
               return forms(ent[0]),terms,set(re.findall(r'\d+(?:[.,]\d+)?',s))
           def actions(s):
               return {p.normal_form for w in re.findall('[а-яё]+',s.lower()) if (p:=morph.parse(w)[0]).tag.POS in ('VERB','INFN')}
           def matches(s,t):
               left,right=actions(s),actions(t)
-              if left and right and not left&right:return False
+              for v,w in [('открыть','закрыть'),('повысить','снизить'),('начать','завершить'),('купить','продать')]:
+                  if (v in left and w in right) or (w in left and v in right):return False
               if bool(re.search(r'\bне\b',s))!=bool(re.search(r'\bне\b',t)):return False
               a,b=signature(s),signature(t)
-              return bool(a and b and a[0]&b[0] and len(a[1]&b[1])>=2 and a[2] and a[2]==b[2])
+              return bool(a and b and a[0]&b[0] and len(a[1]&b[1])>=2 and a[2] and (a[2]<=b[2] or b[2]<=a[2]))
           def repair(groups):
               links={i:set() for i in range(len(groups))}
               for i,j in itertools.combinations(links,2):
