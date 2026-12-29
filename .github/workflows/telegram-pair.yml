@@ -1,0 +1,54 @@
+name: Telegram pairing
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  pair:
+    if: github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify private Telegram chat
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, re, time, urllib.request
+          token = os.environ["BOT_TOKEN"].strip()
+          if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
+              raise SystemExit("Check TELEGRAM_BOT_TOKEN")
+          def api(method, **params):
+              try:
+                  request = urllib.request.Request(
+                      f"https://api.telegram.org/bot{token}/{method}",
+                      data=json.dumps(params).encode(),
+                      headers={"Content-Type": "application/json"})
+                  with urllib.request.urlopen(request, timeout=15) as response:
+                      return json.load(response)["result"]
+              except Exception:
+                  raise SystemExit("Telegram request failed: " + method) from None
+
+          if api("getMe").get("username","").lower() != "artemhorizonnewsbot":
+              raise SystemExit("Wrong bot")
+          if os.environ["CHAT_ID"].strip():
+              raise SystemExit("Chat ID already configured")
+          for update in reversed(api("getUpdates", timeout=0, limit=100)):
+              m = update.get("message", {})
+              chat = m.get("chat", {})
+              if chat.get("type") != "private" or chat.get("id") != m.get("from", {}).get("id"):
+                  continue
+              if time.time() - m.get("date", 0) > 1800:
+                  continue
+              cmd, _, code = m.get("text", "").partition(" ")
+              if cmd != "/start" or hashlib.sha256(code.encode()).hexdigest() != "f992e36b960947676d0cc53bb041a34cef6288d965484f98bcaecbd5632e6158":
+                  continue
+              uid = chat["id"]
+              api("sendMessage", chat_id=uid, parse_mode="HTML",
+                  text=f"Связь с Horizon проверена. Ваш TELEGRAM_CHAT_ID — <code>{uid}</code>. Сохраните его в GitHub Secrets. Сбор публикаций выключен.")
+              api("getUpdates", offset=update["update_id"]+1, timeout=0, limit=1)
+              print("Pairing message sent")
+              break
+          else:
+              raise SystemExit("Open the private start link and press Start within 30 minutes before running")
+          PY
