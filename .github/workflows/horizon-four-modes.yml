@@ -1,0 +1,159 @@
+name: horizon-four-modes
+on:
+  push:
+    paths: ['.github/workflows/horizon-four-modes.yml']
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.repository == 'WeakDaffodil857/Horizon' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [solo, grouped, batch, shard0, shard1]
+    env:
+      EDITION: ${{ matrix.edition }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - name: Local Gemma and Horizon
+        run: |
+          sudo mkdir -p /mnt/models
+          docker run -d --name llm --memory=14g -v /mnt/models:/root/.ollama -p 127.0.0.1:11434:11434 -e OLLAMA_CONTEXT_LENGTH=8192 ollama/ollama:latest
+          if [ "$EDITION" != solo ]; then docker exec llm ollama pull bge-m3 >/tmp/bge 2>&1 || { tail -c 300 /tmp/bge; exit 1; }; fi
+          uv sync --frozen --no-dev
+          docker exec llm ollama pull gemma4:12b >/tmp/pull 2>&1 || { tail -c 400 /tmp/pull; exit 1; }
+      - name: Fictional story only, no delivery
+        run: |
+          .venv/bin/python -u - <<'PY'
+          import asyncio,json,os,html
+          from datetime import datetime,timezone
+          from pathlib import Path
+          from src.models import AIConfig, ContentItem
+          import time,httpx
+          from src.ai.analyzer import ContentAnalyzer
+          class Local:
+              queue=None
+              async def complete(self,system,user,temperature=0,**kw):
+                  if self.queue is None:return await self.ask(system,user)
+                  f=asyncio.get_running_loop().create_future()
+                  self.queue.append((system,user,f))
+                  if len(self.queue)==1:
+                      asyncio.get_running_loop().call_later(.15,lambda:asyncio.create_task(self.flush()))
+                  return await f
+              async def flush(self):
+                  req,self.queue=self.queue,[]
+                  if not req:return
+                  try:
+                      if len(req)>1 and len(set(x[0] for x in req))==1:
+                          sys=req[0][0]+'\nBatch output override: reply with ONE object {"items":[...]} containing exactly two separate full result objects per the above schema, in input order. Never mix their facts.'
+                          try:
+                              data=json.loads(await self.ask(sys,json.dumps([v for _,v,_ in req],ensure_ascii=False)))['items']
+                              assert len(data)==len(req) and all(isinstance(d,dict) for d in data)
+                              for d,(_,_,f) in zip(data,req):f.set_result(json.dumps(d,ensure_ascii=False))
+                              return
+                          except Exception as e:print('FALLBACK',type(e).__name__)
+                      for s,u,f in req:f.set_result(await self.ask(s,u))
+                  except Exception as e:
+                      for _,_,f in req:
+                          if not f.done():f.set_exception(e)
+              async def ask(self,system,user,temperature=0,**kwargs):
+                  async with httpx.AsyncClient(timeout=1200) as c:
+                      r=await c.post('http://127.0.0.1:11434/api/chat',json=dict(model='gemma4:12b',messages=[dict(role='system',content=system),dict(role='user',content=user)],stream=False,think=False,format='json',options=dict(num_ctx=4096,num_predict=1400,num_thread=4,temperature=0)))
+                      r.raise_for_status()
+                      data=r.json()
+                      print('TOKENS',data['prompt_eval_count'],data['eval_count'],data['done_reason'])
+                      return data['message']['content']
+          from src.ai.enricher import ContentEnricher
+          from src.processing.profiles import ProfileRegistry
+          def registry(personal, reader):
+              profile=ProfileRegistry.load(Path('profiles'),'tech-news').get('tech-news')
+              for b in profile.definition.enrichment.blocks: b.tools=[]
+              if personal:
+                  from dataclasses import replace
+                  from src.processing.profiles import ProfileBlock
+                  profile.definition.enrichment.blocks=[ProfileBlock(id=k,primary=k=='summary',optional=k=='personal') for k in ('summary','impact','personal')]
+                  profile=replace(profile,analysis_prompt="Кратко перескажи факты, укажи тематические теги. Внутренний приоритет 0–10 по применимости к задачам читателя, новизне и достоверности. Косметические изменения без влияния на работу 0–2. Профиль читателя: "+reader,
+                      enrichment_prompt="""Пиши по-русски для утреннего дайджеста. Заголовок сообщает конкретное изменение. Два обязательных блока и один необязательный. Кратко, по 1–2 предложения. summary — Что произошло (1–2 предложения, сохрани числа, условия, ограничения и источник заявления). impact — Почему это важно (практический эффект и границы доказанного). personal добавляй только при прямой связи с интересами. Если её нет, полностью пропусти этот блок. personal — Что это значит лично для тебя (обратись на ты, предложи конкретную проверку для задач читателя, не придумывай его обстоятельства). Используй только факты из публикации. Не выдавай один тест за общую производительность. Не выдумывай цены, даты и сравнения. Не указывай баллы. Не переноси цифры теста на компьютер читателя. Не вычисляй проценты. Для сравнения скорости нужен один и тот же проект при одинаковых настройках. Не связывай косметические изменения с производительностью. Не повторяй одно и то же. Профиль читателя: """+reader)
+              return ProfileRegistry({profile.id:profile},profile.id)
+          def render(item, sources):
+              art=item.processing.artifacts['ru']
+              labels={'summary':'Что произошло','impact':'Почему это важно','personal':'Что это значит лично для тебя'}
+
+              parts=['<b>'+html.escape(art.title)+'</b>']
+              for b in art.blocks:
+                  if b.id=='personal' and not relevant(item):continue
+                  parts.append('<b>'+html.escape(labels.get(b.id,b.title))+'</b>\n'+html.escape(b.content))
+              parts.append('Источники — '+' · '.join(f'<a href="{html.escape(url)}">{html.escape(name)}</a>' for name,url in sources if url.startswith('https://')))
+              return '\n\n'.join(parts)
+          import re
+          def relevant(x):
+              return bool(re.search(r'экспорт|монтаж|субтитр|кодек|H\.265',x.content,re.I))
+          async def main():
+              mode=os.environ['EDITION']
+              t=time.monotonic()
+              client=Local()
+              profiles=registry(True,'Читатель монтирует видео на ноутбуке, экспортирует в H.265, делает субтитры.')
+              posts=[
+                'Палитра сменила серый значок на синий. Функции и кнопки остались прежними.',
+                'Лира N для ноутбуков. Тест производителя: экспорт проекта 4K в H.265 занял 8 минут против 10 на Лира S при одинаковых настройках.',
+                'Автобус 12 пропускает остановку Вязовая по выходным с 3 июня. В будни остановка сохранена.',
+                'Кадр добавил локальные субтитры для английской речи на Mac после загрузки 2,4 ГБ. Срока для русского языка нет.',
+                'Лира N для ноутбуков. Тест производителя: экспорт проекта 4K в H.265 занял 8 минут против 10 на Лира S. Независимых тестов нет, цена неизвестна.',
+                'Реклама. Купи чехол по промокоду.',
+                'Реклама. Подписка со скидкой.']
+              posts+=posts[:4]
+              groups={}
+              for i,p in enumerate(posts):
+                  if not p.startswith('Реклама.'):groups.setdefault(p,[]).append(i)
+              if mode!='solo':
+                  texts=list(groups)
+                  async with httpx.AsyncClient(timeout=180) as c:
+                      r=await c.post('http://127.0.0.1:11434/api/embed',json=dict(model='bge-m3',input=texts,keep_alive=0))
+                      vec=r.json()['embeddings']
+                  for i,p in enumerate(texts):
+                      for j,q in enumerate(texts[:i]):
+                          sim=sum(a*b for a,b in zip(vec[i],vec[j]))
+                          if sim>=.70 and p in groups and q in groups:
+                              print('PAIR',j,i,round(sim,3))
+                              groups[q].extend(groups.pop(p))
+              print('GROUPS',list(groups.values()),round(time.monotonic()-t,2))
+              items=[]
+              links={}
+              for n,ids in enumerate(groups.values()):
+                  if mode.startswith('shard') and n%2!=int(mode[-1]):continue
+                  key='telegram:demo:'+str(ids[0])
+                  links[key]=[('Источник '+str(i),'https://example.org/'+str(i)) for i in ids]
+                  body=' '.join(dict.fromkeys(posts[i] for i in ids))
+                  items.append(ContentItem(id=key,source_type='telegram',title=body.split('.')[0],url=links[key][0][1],published_at=datetime(2026,1,1,tzinfo=timezone.utc),profile='tech-news',content=body))
+              size=1 if mode in ['solo','grouped'] else 2
+              if size==2:client.queue=[]
+              for phase in ['analysis','writing']:
+                  start=time.monotonic()
+                  for i in range(0,len(items),size):
+                      chunk=items[i:i+size]
+                      if phase=='analysis':
+                          await ContentAnalyzer(client,profiles,concurrency=size).analyze_batch(chunk)
+                          for x in chunk:
+                              a=x.processing.analysis
+                              assert a.score is not None and a.summary.strip() and a.tags
+                              print('TAGS',x.id,a.tags)
+                      else:
+                          await ContentEnricher(client,profiles,['ru'],concurrency=size).enrich_batch(chunk)
+                  print('PHASE',phase,round(time.monotonic()-start,2))
+              for x in sorted(items,key=lambda z:-z.processing.analysis.score):
+                  output=render(x,links[x.id])
+                  print('CARD',json.dumps([x.id,x.processing.analysis.score,output],ensure_ascii=False))
+                  assert not re.search(r'значимость|\d\s*/\s*10\b',output,re.I)
+              print('TOTAL',round(time.monotonic()-t,2))
+          asyncio.run(main())
+          PY
