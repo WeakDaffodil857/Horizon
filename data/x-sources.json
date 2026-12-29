@@ -1,0 +1,25 @@
+{
+  "sources": {
+    "twitter": {
+      "enabled": false,
+      "mode": "apify",
+      "users": [
+        "joinxacademy",
+        "OpenAI",
+        "obsdmd",
+        "IAmPascio",
+        "todoist",
+        "NotionHQ",
+        "sama",
+        "AnthropicAI",
+        "GoogleDeepMind",
+        "karpathy",
+        "Figma"
+      ],
+      "keywords": [],
+      "fetch_limit": 200,
+      "category": "social",
+      "fetch_reply_text": false
+    }
+  }
+}
