@@ -1,0 +1,218 @@
+name: Single digest test
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/single-digest-test.yml']
+permissions: {}
+concurrency: telegram-daily
+jobs:
+  digest:
+    if: github.run_attempt == 1 && github.repository == 'WeakDaffodil857/Horizon' && github.ref == 'refs/heads/main' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - run: python3 -m pip install --disable-pip-version-check beautifulsoup4==4.13.4 soupsieve==2.7 typing_extensions==4.14.0
+      - name: Check delivery or send scheduled digest
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          python3 - <<'PY'
+          import datetime as dt
+          import html, json, os, re, time
+          from urllib import request, error
+          from bs4 import BeautifulSoup
+          
+          groups = {
+              "Новости": "moscowmap terminal_kod_ru bbbreaking",
+              "Технологии": "exploitex kod_ru rozetked denissexy durov",
+              "Инвестиции": "weekendinvest",
+              "Музыка": "playspotify daispotify",
+          }
+          ad = re.compile(r"(?i)(?:#реклама\b|#ad\b|\berid\s*[:=]|\bна правах рекламы\b|(?:^|\n)\s*реклама[.:,!\s]*(?:$|ооо\b|ип\b)|по промокоду\b|#партн[её]рскийматериал)")
+          token = os.environ["TOKEN"].strip()
+          chat = os.environ["CHAT"].strip()
+          test = os.environ["EVENT"] != "schedule"
+          
+          def api(method, **params):
+              for attempt in range(3):
+                  try:
+                      req = request.Request("https://api.telegram.org/bot"+token+"/"+method,
+                          json.dumps(params).encode(), {"Content-Type":"application/json"})
+                      with request.urlopen(req, timeout=30) as resp:
+                          return json.load(resp)["result"]
+                  except error.HTTPError as e:
+                      if e.code == 429:
+                          time.sleep(min(90,json.load(e).get("parameters",{}).get("retry_after",5)+1))
+                          continue
+                      raise SystemExit(f"Telegram {method} HTTP {e.code}") from None
+                  except Exception:
+                      raise SystemExit("Telegram request failed: "+method) from None
+              raise SystemExit("Telegram rate limit")
+          
+          def send(text, url=None, silent=True):
+              preview = {"url":url,"prefer_large_media":True} if url else {"is_disabled":True}
+              api("sendMessage", chat_id=chat, text=text, parse_mode="HTML",
+                  disable_notification=silent, link_preview_options=preview)
+              time.sleep(1.2)
+          
+          def collect(channel, start, end, rows):
+              before = None
+              for _ in range(80):
+                  url = "https://t.me/s/"+channel+("?before="+str(before) if before else "")
+                  for i in range(3):
+                      try:
+                          with request.urlopen(request.Request(url,headers={"User-Agent":"Mozilla/5.0"}),timeout=15) as r:
+                              soup = BeautifulSoup(r.read().decode(),"html.parser")
+                          break
+                      except Exception:
+                          if i == 2: raise
+                          time.sleep(3)
+                  ids = []
+                  done = False
+                  for node in soup.select(".tgme_widget_message[data-post]"):
+                      name, number = node["data-post"].split("/")
+                      if name.lower()!=channel or not number.isdigit(): continue
+                      ids.append(int(number))
+                      stamp = dt.datetime.fromisoformat(node.select_one("time[datetime]")["datetime"])
+                      if stamp < start: done=True
+                      if not start <= stamp < end: continue
+                      block = node.select_one(".tgme_widget_message_text")
+                      if block:
+                          for br in block.select("br"): br.replace_with("\n")
+                      body = block.get_text().strip() if block else ""
+                      if ad.search(body): continue
+                      media = bool(node.select_one(".tgme_widget_message_photo_wrap, .tgme_widget_message_video_player, .tgme_widget_message_video_wrap, video, .tgme_widget_message_grouped_wrap, .message_media_not_supported"))
+                      rows[int(number)] = (stamp,channel,number,body,media)
+                  if not ids: raise ValueError("empty")
+                  if done or min(ids)==1: return
+                  if before and min(ids)>=before: raise ValueError("pagination")
+                  before=min(ids)
+                  time.sleep(1)
+              raise ValueError("limit")
+          
+          from collections import Counter
+          from math import log
+          stop=set("что это для как уже или при под над его она они будет были было есть все еще также только после этом этой года году который которые может могут стал стало можно сегодня вчера теперь пока более около перед если когда чем российский сообщил сообщает заявили рассказали данным словам подписаться канал новости".split())
+          
+          def words(s):
+              return {w[:6] for w in re.findall(r"[а-яa-z0-9]+",s.lower().replace("ё","е"))
+                      if len(w)>=3 and w not in stop and not w.isdigit()}
+          
+          def sentences(body):
+              body=re.sub(r"https?://\S+|@\w+|#\w+","",body)
+              chunks=re.split(r"\n+|(?<=[.!?])\s+(?=[А-ЯЁA-Z0-9])",body)
+              return [s.strip(" •\t") for s in chunks if len(s.strip())>=12 and
+                      not re.search(r"подписывай|подписаться|прислать новость|читать далее|подробнее по ссылке",s,re.I)]
+          
+          def shorten(s,limit):
+              if len(s)<=limit: return s
+              return s[:limit-1].rsplit(" ",1)[0].rstrip(",;:— ")+"…"
+          
+          def digest(sections,end,missing):
+              docs=[]
+              freq=Counter()
+              for category,rows in sections.items():
+                  for stamp,name,num,body,media in rows:
+                      parts=sentences(body)
+                      if not parts: continue
+                      keys=words(" ".join(parts)[:450])
+                      if not keys: continue
+                      docs.append((category,stamp,name,num,media,parts,keys))
+                      freq.update(keys)
+              weight={k:1+log((len(docs)+1)/(v+1)) for k,v in freq.items()}
+              def mass(keys): return sum(weight[k] for k in keys)
+              def sim(a,b):
+                  both=a&b
+                  if a==b: return 1
+                  if len(both)<3: return 0
+                  return mass(both)/(mass(a)*mass(b))**0.5
+              clusters=[]
+              for d in sorted(docs,key=lambda d:d[1],reverse=True):
+                  score,index=max(((sim(d[6],c[0][6]),i) for i,c in enumerate(clusters)),default=(0,0))
+                  if score>=0.44: clusters[index].append(d)
+                  else: clusters.append([d])
+              def rank(c):
+                  return (len({d[2] for d in c}),min(4,len(c)),
+                          bool(re.search(r"\d",c[0][5][0])),c[0][1])
+              buckets={k:[] for k in sections}
+              for c in sorted(clusters,key=rank,reverse=True):
+                  category=next((d[0] for d in c if d[0]=="Технологии"),c[0][0])
+                  buckets[category].append(c)
+              def render(c,limit):
+                  common=Counter(k for d in c for k in d[6])
+                  candidates=[]
+                  for d in c:
+                      for i,s in enumerate(d[5][:6]):
+                          keys=words(s)&d[6]
+                          if not keys: continue
+                          value=sum(weight[k]*common[k] for k in keys)/(len(keys)**0.65)
+                          value*=1.35 if i==0 else 1
+                          if s.endswith("?"): value*=0.35
+                          if len(s)>limit: value*=0.75
+                          candidates.append((value,d,s))
+                  _,d,s=max(candidates,key=lambda x:x[0],default=(0,c[0],c[0][5][0]))
+                  if limit>200:
+                      for detail in d[5][:5]:
+                          if detail!=s and len(detail)+len(s)+2<=limit and len(words(detail)-words(s))>=3:
+                              s=s.rstrip()+(" " if s.endswith((".","!","?")) else ". ")+detail
+                              break
+                  url=f"https://t.me/{d[2]}/{d[3]}"
+                  label="Фото/видео" if d[4] else "Пост"
+                  return html.escape(shorten(s,limit))+f' <a href="{url}">{label}</a>',url if d[4] else None
+              lines=[end.strftime("<b>Итоги дня · %d.%m</b>")]
+              preview=None
+              leads=[v[0] for v in buckets.values() if v]
+              if leads:
+                  lines.append("\n<b>Главное</b>")
+                  for c in sorted(leads,key=rank,reverse=True)[:2]:
+                      line,url=render(c,255 if any(d[0]=="Технологии" for d in c) else 175)
+                      lines.append("• "+line)
+                      preview=preview or url
+                      for v in buckets.values():
+                          if v and v[0] is c: v.pop(0)
+              for category,count,limit in [("Технологии",4,255),("Новости",2,130),("Инвестиции",1,150),("Музыка",1,115)]:
+                  if not buckets[category]: continue
+                  lines.append("\n<b>"+category+"</b>")
+                  for c in buckets[category][:count]:
+                      line,url=render(c,limit)
+                      lines.append("• "+line)
+                      preview=preview or url
+              if not docs: lines.append("Нет доступных текстовых публикаций.")
+              lines.append(f"\nПостов после фильтра: {sum(map(len,sections.values()))} · Тем: ≈{len(clusters)}")
+              if missing: lines.append("Неполные данные: "+", ".join(missing))
+              return "\n".join(lines),preview
+          
+          msk=dt.timezone(dt.timedelta(hours=3))
+          def main():
+              if not chat.isdigit() or not token: raise SystemExit("Check TELEGRAM_CHAT_ID and TELEGRAM_BOT_TOKEN")
+              if api("getMe")["username"].lower()!="artemhorizonnewsbot": raise SystemExit("Unexpected bot")
+              if api("getChat",chat_id=chat)["type"]!="private": raise SystemExit("Private chat required")
+              print("Private chat verified",flush=True)
+              end=dt.datetime.now(msk)
+              if not test: end=end.replace(hour=8,minute=0,second=0,microsecond=0)
+              start=end-dt.timedelta(days=1)
+              missing=[]
+              sections={}
+              for title,names in groups.items():
+                  sections[title]=[]
+                  for name in names.split():
+                      rows={}
+                      try: collect(name,start,end,rows)
+                      except Exception as exc:
+                          missing.append("@"+name)
+                          print(name,type(exc).__name__,getattr(exc,"code",""))
+                      sections[title].extend(rows.values())
+                      print(name,len(rows),flush=True)
+                      time.sleep(1)
+              report,preview=digest(sections,end,missing)
+              if test and len(report.encode("utf-16-le")) <= 8192:
+                  send(report,url=preview,silent=False)
+                  print("DELIVERED",report.count("href="),len(report))
+              else:
+                  raise SystemExit("Delivery guard")
+              if missing: raise SystemExit("Incomplete channel coverage")
+          
+          if __name__=="__main__": main()
+          PY
