@@ -1,0 +1,60 @@
+name: Russian digest evaluation
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/digest-eval.yml']
+permissions: {}
+jobs:
+  compare:
+    if: github.repository == 'WeakDaffodil857/Horizon' && github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ['qwen2.5:3b','qwen3:1.7b','qwen3:4b','gemma3:4b']
+    env:
+      MODEL: ${{ matrix.model }}
+    steps:
+      - name: Evaluate original fictional bulletins only
+        run: |
+          docker run -d --name llm --memory=10g --cpus=3 -p 127.0.0.1:11434:11434 ollama/ollama:0.11.10
+          for i in {1..30}; do curl -fsS http://127.0.0.1:11434/ && break || sleep 1; done
+          docker exec llm ollama pull "$MODEL" >/tmp/pull 2>&1 || { tail -c 400 /tmp/pull; exit 1; }
+          python3 - <<'PY'
+          import json, os, time, urllib.request, subprocess, threading, base64
+          model=os.environ['MODEL']
+          pid=subprocess.check_output(['docker','inspect','-f','{{.State.Pid}}','llm'],text=True).strip()
+          path='/sys/fs/cgroup'+open('/proc/'+pid+'/cgroup').readline().strip().split('::')[-1]+'/memory.stat'
+          peak=0
+          def sample():
+              global peak
+              while True:
+                  values=dict(line.split() for line in open(path))
+                  peak=max(peak,sum(int(values[k]) for k in ['anon','file_mapped','kernel']))
+                  time.sleep(.25)
+          threading.Thread(target=sample,daemon=True).start()
+          def call(prompt,n):
+              params=dict(model=model,stream=False,options=dict(num_ctx=4096,num_predict=n,num_thread=3,temperature=0,seed=42),messages=[dict(role="user",content=prompt)])
+              if model.startswith('qwen3:'): params['think']=False
+              req=urllib.request.Request('http://127.0.0.1:11434/api/chat',json.dumps(params).encode(),{'Content-Type':'application/json'})
+              with urllib.request.urlopen(req,timeout=420) as r: return json.load(r)
+          call('Напиши ОК.',4)
+          prompt="""Ты редактор. Напиши на русском связный разбор для читателя в 130–170 слов. Дай заголовок, объясни, что изменилось, сохрани точные числа и ограничения, отдели факты от предположений. Объедини повторы. Покажи, что это значит для читателя, и предложи конкретную проверку до принятия решения. Используй только сведения ниже. Не додумывай факты. Не ставь баллы значимости. Верни только готовый текст.
+          """
+          cases=[
+          """Читатель монтирует видео на ноутбуке с 16 ГБ памяти, часто без интернета.
+          Релиз разработчика: с 14 мая в бета-версии видеоредактора Кадр 4.2 на macOS доступно локальное создание субтитров. Модель весит 2,4 ГБ, после загрузки интернет не нужен. Рекомендуется 16 ГБ оперативной памяти. Пока поддерживается только английская речь.
+          Блог повторил анонс и написал, что русский язык появится в июне. Разработчик ответил, что сроков нет.
+          Тест редакции: на одном ноутбуке с 32 ГБ памяти обработка десятиминутного ролика заняла 6 минут вместо 9 в прежней версии. Расход батареи не измеряли.""",
+          """Читатель проектирует финансовое приложение и решает, стоит ли убирать регистрацию.
+          Команда приложения Счётчик за 14 дней случайно распределила 2 000 новых пользователей поровну между двумя версиями. В исходной версии первую операцию внесли 400 человек, в версии с гостевым входом — 460. Доля вернувшихся на седьмой день среди всех участников каждой группы составила соответственно 21% и 20%.
+          В дайджесте тот же эксперимент назвали ростом конверсии на 15 процентных пунктов. Проверь арифметику и назови и относительное изменение, и разницу в процентных пунктах. У гостя данные хранятся только на устройстве до регистрации. Данных о выручке и статистической значимости нет."""
+          ]
+          for i,case in enumerate(cases):
+              t=time.monotonic()
+              r=call(prompt+case,650)
+              msg=r['message']['content']
+              print('METRIC',i,round(time.monotonic()-t,1),round(peak/1048576),len(msg.split()),r.get('done_reason'),flush=True)
+              print('RESULT',i,base64.b64encode(msg.encode()).decode(),flush=True)
+          PY
