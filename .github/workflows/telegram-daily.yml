@@ -1,0 +1,154 @@
+name: Telegram daily
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/telegram-daily.yml']
+permissions: {}
+concurrency: telegram-daily
+jobs:
+  digest:
+    if: github.repository == 'WeakDaffodil857/Horizon' && github.ref == 'refs/heads/main' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - run: python3 -m pip install --disable-pip-version-check beautifulsoup4==4.13.4 soupsieve==2.7 typing_extensions==4.14.0
+      - name: Check delivery or send scheduled digest
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          python3 - <<'PY'
+          import datetime as dt
+          import html, json, os, re, time
+          from urllib import request, error
+          from bs4 import BeautifulSoup
+          
+          groups = {
+              "Новости": "moscowmap terminal_kod_ru bbbreaking",
+              "Технологии": "exploitex kod_ru rozetked denissexy durov",
+              "Инвестиции": "weekendinvest",
+              "Музыка": "playspotify daispotify",
+          }
+          ad = re.compile(r"(?i)(?:#реклама\b|#ad\b|\berid\s*[:=]|\bна правах рекламы\b|(?:^|\n)\s*реклама[.:,!\s]*(?:$|ооо\b|ип\b)|по промокоду\b|#партн[её]рскийматериал)")
+          token = os.environ["TOKEN"].strip()
+          chat = os.environ["CHAT"].strip()
+          test = os.environ["EVENT"] != "schedule"
+          
+          def api(method, **params):
+              for attempt in range(3):
+                  try:
+                      req = request.Request("https://api.telegram.org/bot"+token+"/"+method,
+                          json.dumps(params).encode(), {"Content-Type":"application/json"})
+                      with request.urlopen(req, timeout=30) as resp:
+                          return json.load(resp)["result"]
+                  except error.HTTPError as e:
+                      if e.code == 429:
+                          time.sleep(min(90,json.load(e).get("parameters",{}).get("retry_after",5)+1))
+                          continue
+                      raise SystemExit(f"Telegram {method} HTTP {e.code}") from None
+                  except Exception:
+                      raise SystemExit("Telegram request failed: "+method) from None
+              raise SystemExit("Telegram rate limit")
+          
+          def send(text, url=None, silent=True):
+              preview = {"url":url,"prefer_large_media":True} if url else {"is_disabled":True}
+              api("sendMessage", chat_id=chat, text=text, parse_mode="HTML",
+                  disable_notification=silent, link_preview_options=preview)
+              time.sleep(1.2)
+          
+          def collect(channel, start, end, rows):
+              before = None
+              for _ in range(80):
+                  url = "https://t.me/s/"+channel+("?before="+str(before) if before else "")
+                  for i in range(3):
+                      try:
+                          with request.urlopen(request.Request(url,headers={"User-Agent":"Mozilla/5.0"}),timeout=15) as r:
+                              soup = BeautifulSoup(r.read().decode(),"html.parser")
+                          break
+                      except Exception:
+                          if i == 2: raise
+                          time.sleep(3)
+                  ids = []
+                  done = False
+                  for node in soup.select(".tgme_widget_message[data-post]"):
+                      name, number = node["data-post"].split("/")
+                      if name.lower()!=channel or not number.isdigit(): continue
+                      ids.append(int(number))
+                      stamp = dt.datetime.fromisoformat(node.select_one("time[datetime]")["datetime"])
+                      if stamp < start: done=True
+                      if not start <= stamp < end: continue
+                      block = node.select_one(".tgme_widget_message_text")
+                      if block:
+                          for br in block.select("br"): br.replace_with("\n")
+                      body = block.get_text().strip() if block else ""
+                      if ad.search(body): continue
+                      media = bool(node.select_one(".tgme_widget_message_photo_wrap, .tgme_widget_message_video_player, .tgme_widget_message_video_wrap, video, .tgme_widget_message_grouped_wrap, .message_media_not_supported"))
+                      rows[int(number)] = (stamp,channel,number,body,media)
+                  if not ids: raise ValueError("empty")
+                  if done or min(ids)==1: return
+                  if before and min(ids)>=before: raise ValueError("pagination")
+                  before=min(ids)
+                  time.sleep(1)
+              raise ValueError("limit")
+          
+          def format_item(row, detailed):
+              stamp,name,num,body,media=row
+              url=f"https://t.me/{name}/{num}"
+              text=" ".join(body.split()) or "Медиапубликация"
+              limit=1250 if detailed else 280
+              if len(text)>limit:
+                  first=text[:limit]
+                  cut=max(first.rfind(". "),first.rfind("! "),first.rfind("? "))
+                  text=first[:cut+1] if cut>limit//2 else first.rsplit(" ",1)[0]+"…"
+              clock=stamp.astimezone(msk).strftime("%H:%M")
+              return f'<a href="{url}">@{name} · {clock}</a>\n'+html.escape(text),url if media else None
+          
+          msk=dt.timezone(dt.timedelta(hours=3))
+          def main():
+              if not chat.isdigit() or not token: raise SystemExit("Check TELEGRAM_CHAT_ID and TELEGRAM_BOT_TOKEN")
+              if api("getMe")["username"].lower()!="artemhorizonnewsbot": raise SystemExit("Unexpected bot")
+              if api("getChat",chat_id=chat)["type"]!="private": raise SystemExit("Private chat required")
+              print("Private chat verified",flush=True)
+              end=dt.datetime.now(msk)
+              if not test: end=end.replace(hour=7,minute=0,second=0,microsecond=0)
+              start=end-dt.timedelta(days=1)
+              missing=[]
+              sections={}
+              for title,names in groups.items():
+                  sections[title]=[]
+                  for name in names.split():
+                      rows={}
+                      try: collect(name,start,end,rows)
+                      except Exception as exc:
+                          missing.append("@"+name)
+                          print(name,type(exc).__name__,getattr(exc,"code",""))
+                      sections[title].extend(rows.values())
+                      print(name,len(rows),flush=True)
+                      time.sleep(1)
+              total=sum(map(len,sections.values()))
+              head="Проверка Horizon" if test else "Horizon · "+end.strftime("%d.%m")+" · 07:00 МСК"
+              report=f"<b>{head}</b>\nЗа 24 часа после фильтра — {total} публикаций.\n"
+              report+="\n".join(f"{k} · {len(v)}" for k,v in sections.items())
+              if missing: report+="\nНеполные данные: "+", ".join(missing)
+              if test: report+="\nЭто проверка связи без рассылки постов."
+              send(report,silent=False)
+              if not test:
+                  for title,rows in sections.items():
+                      header=f"<b>{title}</b>\n\n"
+                      batch=""
+                      for row in sorted(rows,reverse=True):
+                          text,url=format_item(row,title=="Технологии")
+                          if batch and (url or len(batch)+len(text)>1800):
+                              send(header+batch)
+                              batch=""
+                          if url: send(header+text,url)
+                          else: batch+=text+"\n\n"
+                      if batch: send(header+batch)
+              if missing: raise SystemExit("Incomplete channel coverage")
+          
+          if __name__=="__main__": main()
+          PY
