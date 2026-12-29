@@ -1,0 +1,116 @@
+name: horizon-bge-pipeline
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/horizon-bge-pipeline.yml']
+permissions: {}
+jobs:
+  test:
+    if: github.repository == 'WeakDaffodil857/Horizon' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ["gemma4:e4b","gemma4:12b","qwen3.5:9b"]
+        part: [0, 1]
+    env:
+      PART: ${{ matrix.part }}
+      MODEL: ${{ matrix.model }}
+    steps:
+      - name: Evaluate fictional posts
+        run: |
+          sudo mkdir -p /mnt/llm
+          docker run -d -v /mnt/llm:/root/.ollama --name llm --memory=14g --memory-swap=14g -e OLLAMA_NUM_PARALLEL=1 -e OLLAMA_MAX_LOADED_MODELS=2 --cpus=4 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          for i in {1..30}; do curl -fsS http://127.0.0.1:11434/ && break || sleep 1; done
+          trap 'docker exec llm cat /sys/fs/cgroup/memory.events; docker logs --tail 8 llm 2>&1' EXIT
+          for m in bge-m3 "$MODEL"; do
+            docker exec llm ollama pull "$m" >/tmp/pull 2>&1 || { tail -c 400 /tmp/pull; exit 1; }
+          done
+          docker exec llm ollama list
+          python3 -u - <<'PY'
+          import json,os,urllib.request as u,time,base64,random,subprocess
+          all_cases=[["Новости",[["Мост Заря","открытие обещали 8 мая","движение запустят 8 мая","срок перенесён с 8 на 16 мая","16 мая только пешеходы, машины позже"],["Экспресс","билет стоил 240 рублей","билет подорожает на треть","новая цена с июня 300 рублей","майские билеты действуют без доплаты"],["Музей Льда","объявлен бесплатный четверг","весь четверг бесплатно","льгота только с 16 до 19 часов","обязательна предварительная бронь"],["Парк Маяк","планировали закрыть весь парк","парк закрыт на месяц","с 3 июня закрыта только северная аллея","южный вход и велодорожка открыты"],["Маршрут 12","хотели убрать остановку Вязовая","Вязовую отменили","Вязовая сохраняется по будням","в выходные автобус её пропускает"]],["ТурБум","ТаксиМиг","ГидПлюс","СитиКарта","КофеХит"]],["Технологии",[["Кадр","анонс локальных субтитров для Mac","русский появится в июне","только английская речь, сроков русского нет","после загрузки 2,4 ГБ сеть не нужна"],["Нить","бета расшифровки на Android","безлимитно на телефоне","локально до 5 минут включительно","длиннее — сервер с согласия, подписка только для PDF"],["Макет","совместные комментарии запущены","со смартфона можно ответить бесплатно","по ссылке чтение бесплатное, мобильное приложение только читает","для ответа нужна веб-версия, командный тариф и роль редактора"],["Словарь","offline translation on Android","перевод в обе стороны без сети","offline only French to English; reverse needs internet","iOS на проверке, даты нет"],["Трекер","открыт тест нового гостевого входа","конверсия выросла на 15 процентных пунктов","первая операция 400 из 1000 раньше и 460 из 1000 теперь","возврат на седьмой день упал с 21% до 20%, выручка неизвестна"]],["НейроБуст","ПиксельПро","ГаджетМаркет","КурсКод","ХостХит"]],["Инвестиции",[["Лист","прошлый год: выручка 8 млн, расходы 6 млн рублей","прибыль удвоилась","теперь выручка 10 млн, расходы 9 млн рублей","сравниваем только разность выручки и расходов"],["Скала","совет предложил дивиденд 12 рублей на акцию","выплата уже утверждена","голосование только 18 июля","срок перечисления не установлен"],["Орион","получено 1200 предварительных заявок","1200 платящих клиентов","700 и 500 заявок, пересечение 300 человек","оплат пока нет, внутри групп дублей нет"],["Горизонт","объявлен выпуск облигаций","доходность гарантирована на уровне 18%","18% — годовая ставка купона, не доходность","цена размещения пока неизвестна"],["Касса","обслуживание стоило 100 рублей в месяц","комиссия удваивается для всех","с апреля новым клиентам 150 рублей в месяц","действующие клиенты сохраняют 100 рублей до декабря"]],["ИксДоход","АкцияПлюс","КриптоДар","ДеньгиЛайт","СигналПро"]],["Музыка",[["Маяк","вышел первый сингл","в альбоме 10 треков и будет винил","цифровой альбом запланирован на 20 ноября, всего 9 треков вместе с синглом","винил не подтверждён"],["Группа Север","анонс концерта 12 июля в зале Луна","концерт отменили","концерт перенесён на 19 июля в зал Луч","старые билеты действуют без обмена"],["Поток","индивидуальная подписка снимается с продажи 1 августа","старые подписки исчезнут","при непрерывной оплате тариф сохраняется","после паузы старый тариф вернуть нельзя"],["Кодек Волна","проверили новую версию на 24 людях","качество стало вдвое лучше","13 выбрали новую, 11 прежнюю, один трек по проводу","Bluetooth не проверяли"],["Дуэт Сад","вышло расширенное издание","11 новых песен","8 песен и ещё 3 концертные версии тех же композиций","только цифровой релиз, цена физического издания неизвестна"]],["БитПак","ЗвукПлюс","БилетПро","СтудияХит","КлипБуст"]]]
+          rows=[]
+          for part in range(4):
+              section,events,ads=all_cases[part]
+              items=[]
+              for i,(name,initial,rumor,fix,more) in enumerate(events):
+                  for source,body in zip(['Утро','Блог','Сводка','Пресс-служба','Редакция'],[initial,rumor,initial,fix,more]):
+                      items.append(f'{source} | {name}: {body}.')
+                  items.append(['Реклама. ','Партнёрский пост. ','','На правах рекламы. ',''][i]+ads[i]+[' — берите два по цене одного!',' — подпишись со скидкой 30%!',' — пробный месяц за рубль по промокоду ДЕНЬ.',' — розыгрыш за подписку.',' — оформи сегодня и получи кэшбэк 50%!'][i])
+              random.Random(110+part).shuffle(items)
+              rows+=items
+          
+          import re,math,threading,urllib.error
+          pid=subprocess.check_output(['docker','inspect','-f','{{.State.Pid}}','llm'],text=True).strip()
+          path='/sys/fs/cgroup'+open('/proc/'+pid+'/cgroup').readline().strip().split('::')[-1]+'/memory.stat'
+          peak=0
+          def sample():
+              global peak
+              while True:
+                  v=dict(line.split() for line in open(path))
+                  peak=max(peak,sum(int(v[k]) for k in ['anon','file_mapped','kernel']))
+                  time.sleep(.2)
+          threading.Thread(target=sample,daemon=True).start()
+          def call(method,p):
+              req=u.Request('http://127.0.0.1:11434/api/'+method,json.dumps(p).encode(),{'Content-Type':'application/json'})
+              try:
+                  with u.urlopen(req,timeout=900) as r:return json.load(r)
+              except urllib.error.HTTPError as e:
+                  print('ERROR',e.read()[:300]);raise
+          t=time.monotonic()
+          vec=[]
+          for i in range(0,len(rows),12):
+              batch=[s.split(' | ')[-1] for s in rows[i:i+12]]
+              vec.extend(call('embed',dict(model='bge-m3',input=batch,keep_alive='55m',options=dict(num_ctx=2048,num_thread=4)))['embeddings'])
+          print('EMBED',len(vec),len(vec[0]),round(time.monotonic()-t,2),round(peak/1048576))
+          sim=[[sum(a*b for a,b in zip(v,w)) for w in vec] for v in vec]
+          
+          def ad(s):
+              return bool(re.search(r'реклама\.|на правах рекламы|партнёрский пост|по промокоду|оформи .*кэшбэк',s,re.I))
+          def entity(s):
+              m=re.match(r'([^:]{2,30}):',s.split(' | ')[-1])
+              return m[1].casefold() if m else ''
+          keep=[i for i,s in enumerate(rows) if not ad(s)]
+          def groups(threshold,hybrid=False):
+              g={i:i for i in keep}
+              for i in keep:
+                  for j in keep:
+                      if j>=i:break
+                      if hybrid and i//30!=j//30:continue
+                      if sim[i][j]>=threshold and (not hybrid or not entity(rows[i]) or not entity(rows[j]) or entity(rows[i])==entity(rows[j])):
+                          a,b=g[i],g[j]
+                          if a!=b:g={k:(b if v==a else v) for k,v in g.items()}
+              return [[i for i in keep if g[i]==k] for k in sorted(set(g.values()))]
+          
+          def probe():
+              time.sleep(4)
+              t=time.monotonic()
+              def resident():return [m['name'] for m in json.load(u.urlopen('http://127.0.0.1:11434/api/ps'))['models']]
+              before=resident()
+              call('embed',dict(model='bge-m3',input=['Проверка тестовой заметки'],keep_alive='55m',options=dict(num_ctx=2048,num_thread=4)))
+              print('PROBE',before,resident(),round(time.monotonic()-t,2),active)
+          for part in range(int(os.environ['PART']),4,2):
+              sections=[g for g in groups(.65,True) if g[0]//30==part]
+              print('GROUPS',part,sections)
+              prompt=f"""Подготовь раздел утреннего дайджеста «{all_cases[part][0]}» на русском. Ниже группы сообщений, несколько групп могут описывать одно событие. Объедини их. На каждое событие один заголовок и связный абзац. Сохрани уникальные детали, цены, даты, ограничения, прежние и новые условия. Пресс-служба исправляет ранние сообщения Утра и Сводки, Редакция уточняет. Блог ненадёжен, исключи слухи. Рекламу пропускай. Никаких домыслов. Читателя интересуют удобство приложений, монтаж и звук, указывай конкретные возможности и ограничения, когда они есть. Без оценок значимости и общих советов. Технологии подробнее, остальные коротко. Укажи номера источников в квадратных скобках после каждого абзаца. Только готовый текст.
+          """
+              for g in sections:
+                  prompt+='\nГруппа\n'
+                  for i in g:prompt+=f'[{i+1}] {rows[i]}\n'
+              p=dict(model=os.environ['MODEL'],think=False,stream=False,keep_alive='35m',messages=[dict(role='user',content=prompt)],options=dict(num_ctx=4096,num_thread=4,num_batch=128,num_predict=1300,temperature=0,seed=42))
+              active=True
+              th=threading.Thread(target=probe)
+              th.start()
+              start=time.monotonic()
+              try:r=call('chat',p)
+              except urllib.error.HTTPError:
+                  p.pop('think')
+                  r=call('chat',p)
+              active=False
+              print('METRIC',part,round(time.monotonic()-start,2),round(r['load_duration']/1e9,2),r['prompt_eval_count'],r['eval_count'],r['done_reason'],round(peak/1048576))
+              msg=base64.b64encode(r['message']['content'].encode()).decode()
+              for offset in range(0,len(msg),3000):print('TEXT',part,offset,msg[offset:offset+3000])
+              th.join()
+          PY
