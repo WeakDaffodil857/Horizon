@@ -1,0 +1,141 @@
+name: horizon-group-check
+on:
+  push:
+    paths: ['.github/workflows/horizon-group-check.yml']
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prepare:
+    if: github.repository == 'WeakDaffodil857/Horizon' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - run: |
+          python -m pip install -q pymorphy3
+          docker run -d --name llm -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          sleep 4
+          docker exec llm ollama pull bge-m3 >/tmp/pull 2>&1 || { tail -c 300 /tmp/pull; exit 1; }
+          python -u - <<'PY'
+          import json,random,urllib.request as u,re,itertools
+          fixture="""Новости|Музей «Риф» откроет ночную выставку 17 мая.|Ночная выставка в музее «Риф» откроется 17 мая.|Музей «Риф» перенёс открытие ночной выставки на 19 мая. Билеты менять не нужно.
+          Новости|На маршруте «Сосны» пустят автобусы каждые 8 минут.|Автобусы «Сосны» будут ходить с интервалом 8 минут.|Интервал 8 минут на маршруте «Сосны» вводят только в будни. По выходным останется 15 минут.
+          Новости|Каток «Вега» сделает вход бесплатным для всех.|Вход на каток «Вега» станет бесплатным.|На катке «Вега» бесплатный вход только для детей до 7 лет. Прокат платный.
+          Новости|Библиотека «Сфера» закрывает читальные залы на ремонт.|В «Сфере» из-за ремонта закроют залы для чтения.|Библиотека «Сфера» закрывает на ремонт только зал периодики на 3 дня. Остальные залы открыты.
+          Новости|Паром «Кит» начнёт рейсы 2 июня.|Начало рейсов парома «Кит» назначили на 2 июня.|Паром «Кит» начнёт рейсы 4 июня из-за ветра. Рейсы 2 июня отменены.
+          Новости|У «Рифа» появится парковка на 80 машин.|Музей «Риф» обустроит 80 парковочных мест.|У музея «Риф» откроют парковку на 60 мест. Въезд только с востока.
+          Технологии|«Стриж» добавил экспорт видео на Mac в разрешении 8K.|В приложении «Стриж» для Mac появился экспорт роликов в 8K.|Экспорт 8K в «Стриже» на Mac доступен только в платной версии. Бесплатная ограничена 4K.
+          Технологии|«Реплика» выпустила офлайн-субтитры на русском.|Для «Реплики» вышли русские субтитры без сети.|Субтитры в «Реплике» без сети работают только на английском. Для русского нужен интернет.
+          Технологии|«Склейка» ускорила монтаж видео вдвое.|Видеомонтаж в «Склейке» ускорился в два раза.|В тесте разработчика «Склейки» ускорился только экспорт H.265 с 12 до 9 минут. Скорость монтажа не измеряли.
+          Технологии|«Дубль» открыл совместный монтаж для 10 участников.|В «Дубле» одновременно монтировать могут десять человек.|Совместный монтаж в «Дубле» доступен для 3 редакторов и 7 зрителей. Зрители не редактируют.
+          Технологии|Камера «Вид» получила запись видео 120 кадров в секунду в 4K.|В «Виде» доступна видеосъёмка 4K при 120 кадрах в секунду.|Камера «Вид» пишет видео 120 кадров в секунду только в Full HD. В 4K предел 60 кадров в секунду.
+          Технологии|«Реплика» снизила стоимость облачного архива до 90 рублей.|Облачный архив «Реплики» подешевел до 90 рублей.|Архив «Реплики» стоит 90 рублей только первый месяц. Далее 190 рублей ежемесячно.
+          Музыка|Дуэт «Глина» выпустит альбом из 14 песен.|У «Глины» выходит пластинка с 14 песнями.|Цифровой альбом «Глины» содержит 10 песен и 4 ремикса. Винил не анонсирован.
+          Музыка|Концерт «Паруса» состоится 5 июля в зале Лотос.|«Парус» выступит в Лотосе 5 июля.|Концерт «Паруса» перенесли на 6 июля в зал Янтарь. Билеты действуют.
+          Музыка|«Лад» снимает ограничение на скачивание треков.|Сервис «Лад» разрешил скачивать музыку без лимита.|«Лад» поднял лимит скачивания до 800 треков на устройство. Безлимита нет.
+          Музыка|Фестиваль «Такт» продлится три дня.|«Такт» объявил трёхдневный фестиваль.|Фестиваль «Такт» займёт 2 дня. За третий день оформят возврат автоматически.
+          Музыка|Певица «Ива» анонсировала тур по 12 городам.|В туре «Ивы» ожидаются выступления в 12 городах.|В туре «Ивы» подтверждены 8 городов. Для остальных даты пока не назначены.
+          Музыка|«Квинта» запустила семейный тариф на 6 человек.|Семейной подпиской «Квинты» могут пользоваться шестеро.|Семейный тариф «Квинты» включает 5 человек вместе с владельцем. Цена 450 рублей в месяц.
+          Инвестиции|«Лён» выплатит дивиденд 22 рубля на акцию.|Акционерам «Льна» обещают выплату 22 рублей.|Совет «Льна» только предложил дивиденд 22 рубля на акцию. Голосование 14 августа.
+          Инвестиции|У облигаций «Северка» гарантирована доходность 16%.|«Северок» обещает доходность облигаций 16%.|У облигаций «Северка» 16% годовых — купон. Доходность неизвестна до определения цены.
+          Инвестиции|Фонд «Азимут» отменил все комиссии.|«Азимут» больше не берёт комиссий с пайщиков.|«Азимут» отменил только комиссию за вход. За управление осталось 0,7% в год.
+          Инвестиции|«Роса» получила 600 заказов с предоплатой.|У «Росы» 600 оплаченных заказов.|У «Росы» 600 заявок, оплачено 150. Остальные не подтверждены.
+          Инвестиции|«Бриз» удвоил прибыль до 40 млн рублей.|Прибыль «Бриза» выросла вдвое до 40 млн рублей.|У «Бриза» 40 млн рублей — выручка. Прибыль снизилась с 7 до 5 млн рублей.
+          Инвестиции|Акции «Тиса» разделят 1 к 5 в сентябре.|«Тис» проведёт дробление акций в сентябре в пропорции 1 к 5.|Дробление акций «Тиса» 1 к 5 перенесено на ноябрь. Точной даты нет."""
+          rows=[]
+          def post(cat,body,src,truth):
+              rows.append(dict(cat=cat,body=body,src=src,truth=truth))
+          for i,line in enumerate(fixture.splitlines()):
+              cat,a,b,c=line.split('|')
+              for s,body in [('Утро',a),('Обзор',b),('Репост',a),('Официальное уточнение',c)]+([('Вечер',c)] if i%3==0 else []):post(cat,body,s,i)
+          for i,s in enumerate(['Партнёрский материал. Билеты в театр со скидкой','Реклама. Купи чехол','Переходи по ссылке за скидкой на подписку','Монтаж дешевле по промокоду ВЕСНА','Успей купить курс со скидкой','Нативная интеграция. Закажите доставку','Забирай бонус за регистрацию по моей ссылке','Я перешёл на этот сервис и вам советую, код друга в профиле']):
+              for j in range(2):post(['Новости','Музыка'][j],s+' '+str(j+1),'Обзор',-1)
+          random.Random(42).shuffle(rows)
+          for i,x in enumerate(rows):x['id']=i+1
+          assert len(rows)==120
+          def ad(s):return bool(re.search('реклам|партнёрский материал|промокод|переходи по ссылке|успей купить|интеграция\\.|за регистрацию|код друга',s,re.I))
+          unique={}
+          for x in rows:
+              if not ad(x['body']):unique.setdefault((x['cat'],x['body']),[]).append(x)
+          keys=list(unique)
+          vec=[]
+          for i in range(0,len(keys),16):
+              req=u.Request('http://127.0.0.1:11434/api/embed',json.dumps({'model':'bge-m3','input':[s for _,s in keys[i:i+16]]}).encode(),{'Content-Type':'application/json'})
+              vec+=json.load(u.urlopen(req,timeout=180))['embeddings']
+          g=list(range(len(keys)))
+          for i,j in itertools.combinations(range(len(keys)),2):
+              if keys[i][0]!=keys[j][0]:continue
+              sim=sum(a*b for a,b in zip(vec[i],vec[j]))
+              def entity(s):
+                  m=re.search('«([^»]+)»',s)
+                  return m[1][:3].lower() if m else None
+              a,b=entity(keys[i][1]),entity(keys[j][1])
+              if a and b and a!=b:continue
+              if sim>=(.63 if a and a==b else .70):
+                  old,new=g[j],g[i]
+                  g=[new if x==old else x for x in g]
+          groups=[[x for i,k in enumerate(keys) if g[i]==n for x in unique[k]] for n in sorted(set(g))]
+          import pymorphy3
+          morph=pymorphy3.MorphAnalyzer()
+          from functools import lru_cache
+          @lru_cache(None)
+          def forms(word):
+              return {p.normal_form for p in morph.parse(word.lower()) if p.score>.02}
+          def signature(s):
+              ent=re.findall('«([А-Яа-яЁё]+)»',s)
+              if len(ent)!=1:return None
+              words=re.findall(r'[а-яё]{3,}',re.sub('«[^»]+»','',s).lower())
+              terms=set()
+              for word in words:
+                  p=morph.parse(word)[0]
+                  if p.tag.POS=='NOUN' and p.normal_form not in ('рубль','год','день','месяц','неделя','час','минута','тысяча','миллион'):terms.add(p.normal_form)
+              return forms(ent[0]),terms,set(re.findall(r'\d+(?:[.,]\d+)?',s))
+          def actions(s):
+              return {p.normal_form for w in re.findall('[а-яё]+',s.lower()) if (p:=morph.parse(w)[0]).tag.POS in ('VERB','INFN')}
+          def matches(s,t):
+              left,right=actions(s),actions(t)
+              if left and right and not left&right:return False
+              if bool(re.search(r'\bне\b',s))!=bool(re.search(r'\bне\b',t)):return False
+              a,b=signature(s),signature(t)
+              return bool(a and b and a[0]&b[0] and len(a[1]&b[1])>=2 and a[2] and a[2]==b[2])
+          def repair(groups):
+              links={i:set() for i in range(len(groups))}
+              for i,j in itertools.combinations(links,2):
+                  a,b=groups[i],groups[j]
+                  if a[0]['cat']!=b[0]['cat']:continue
+                  if all(any(v['src']=='Официальное уточнение' for v in group) for group in (a,b)):continue
+                  if any(matches(x['body'],y['body']) for x in a for y in b):
+                      links[i].add(j)
+                      links[j].add(i)
+              for i,candidates in links.items():
+                  if len(candidates)!=1:continue
+                  j=next(iter(candidates))
+                  if i<j and links[j]=={i}:
+                      print('REPAIR',i,j)
+                      groups[i].extend(groups[j])
+                      groups[j]=[]
+              return [g for g in groups if g]
+          groups=repair(groups)
+          checks=[
+          ('Междугородний поезд «Сова», маршрут через 9 станций.','На маршруте поезда «Совы» будет 9 станций.',True),
+          ('У «Искры» намечен концерт в 4 городах.','Концерты «Искры» пройдут в 4 городах.',True),
+          ('У «Кедра» откроется выставка в 2 залах.','Выставка «Кедра» в 2 залах.',True),
+          ('У «Искры» намечен концерт в 4 городах.','Концерты «Луны» пройдут в 4 городах.',False),
+          ('Поезд «Сова» проедет через 9 станций.','На маршруте поезда «Совы» будет 19 станций.',False),
+          ('У «Кедра» откроется выставка в 2 залах.','«Кедр» построит парковку на 2 этажа.',False),
+          ('«Кедр» открыл 3 магазина в Москве.','«Кедр» закрыл 3 магазина в Москве.',False)]
+          for a,b,expected in checks:print('CHECK',matches(a,b),expected,a)
+          labels={x['id']:n for n,grp in enumerate(groups) for x in grp}
+          tp=fp=fn=0
+          for a,b in itertools.combinations([x for x in rows if x['truth']>=0],2):
+              gold=a['truth']==b['truth']
+              same=labels.get(a['id'],-1)==labels.get(b['id'],-2)
+              tp+=gold and same
+              fp+=same and not gold
+              fn+=gold and not same
+          print('STAT',len(rows),len(groups),tp,fp,fn,sum(x['truth']==-1 and x['id'] not in labels for x in rows),sum(x['truth']>=0 and x['id'] not in labels for x in rows))
+          for n,grp in enumerate(groups):print('MAP',n,[x['truth'] for x in grp],[x['id'] for x in grp])
+          json.dump([[{k:v for k,v in x.items() if k!='truth'} for x in grp] for grp in groups],open('groups.json','w'),ensure_ascii=False)
+          json.dump(rows,open('gold.json','w'),ensure_ascii=False)
+          PY
