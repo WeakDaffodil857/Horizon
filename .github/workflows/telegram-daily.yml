@@ -1,7 +1,7 @@
 name: Telegram daily
 on:
   schedule:
-    - cron: '0 4 * * *'
+    - cron: '0 5 * * *'
   workflow_dispatch:
   push:
     branches: [main]
@@ -114,7 +114,7 @@ jobs:
               if api("getChat",chat_id=chat)["type"]!="private": raise SystemExit("Private chat required")
               print("Private chat verified",flush=True)
               end=dt.datetime.now(msk)
-              if not test: end=end.replace(hour=7,minute=0,second=0,microsecond=0)
+              if not test: end=end.replace(hour=8,minute=0,second=0,microsecond=0)
               start=end-dt.timedelta(days=1)
               missing=[]
               sections={}
@@ -130,7 +130,7 @@ jobs:
                       print(name,len(rows),flush=True)
                       time.sleep(1)
               total=sum(map(len,sections.values()))
-              head="Проверка Horizon" if test else "Horizon · "+end.strftime("%d.%m")+" · 07:00 МСК"
+              head="Проверка Horizon" if test else "Horizon · "+end.strftime("%d.%m")+" · 08:00 МСК"
               report=f"<b>{head}</b>\nЗа 24 часа после фильтра — {total} публикаций.\n"
               report+="\n".join(f"{k} · {len(v)}" for k,v in sections.items())
               if missing: report+="\nНеполные данные: "+", ".join(missing)
