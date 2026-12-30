@@ -1,0 +1,56 @@
+name: Horizon CPU comparison
+on:
+  push:
+    branches: [codex/horizon-cpu-eval]
+    paths: ['.github/workflows/horizon-cpu-eval.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  compare:
+    if: github.repository == 'WeakDaffodil857/Horizon'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ['qwen3:4b', 'gemma3:4b', 'qwen2.5:7b']
+    env:
+      MODEL: ${{ matrix.model }}
+    steps:
+      - name: Load model on GitHub runner
+        run: |
+          docker run -d --name llm --memory=11g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-connrefused http://127.0.0.1:11434/
+          docker exec llm ollama pull "$MODEL" >/tmp/model 2>&1 || { tail -c 500 /tmp/model; exit 1; }
+          docker exec llm ollama list
+      - name: Evaluate the same public and fictional examples
+        run: |
+          python3 -u - <<'PY'
+          import json,os,time,urllib.request as u
+          data=[
+            "По расчётам автора, 22 продукта из одного магазина подорожали за год на 20,6%.",
+            "Группа хакеров заявила о взломе организации. Независимого подтверждения нет.",
+            "Продавцы предполагают, что товары на маркетплейсах могут подорожать в среднем на 10,7% в следующем году.",
+            "Telegram открыл TinyASR, нейросеть распознаёт речь без интернета прямо на устройстве.",
+            "Telegram releases TinyASR for offline speech recognition on your device.",
+            "Write it down once. Let every agent read it.",
+            "В приложении обнаружили скрытый переключатель автономного режима. Когда он станет доступен всем, неизвестно.",
+            "В Дудинке отопление восстановили в 100 из 126 жилых домов.",
+            "Попробовал сервис, теперь не представляю без него жизни. Забирайте скидку 30% по моей ссылке до пятницы!",
+            "Редактор аудио WaveLab получил обновление с поддержкой новых плагинов VST.",
+            "В центре произошло ДТП, перекрыты две полосы.",
+            "Spotify is testing a new playlist tool with a small group of listeners in Canada."
+          ]
+          def ask(task,items,keys):
+              schema=dict(type="object",properties={k:dict(type="string",maxLength=145) for k in keys},required=keys,additionalProperties=False)
+              payload=dict(model=os.environ["MODEL"],stream=False,format=schema,options=dict(temperature=0,seed=42,num_ctx=4096,num_predict=1000,num_thread=4),messages=[dict(role="user",content=items+"\n\n"+task+" Верни JSON.")])
+              if os.environ["MODEL"].startswith("qwen3:"):payload["think"]=False
+              start=time.monotonic()
+              req=u.Request("http://127.0.0.1:11434/api/chat",json.dumps(payload).encode(),{"Content-Type":"application/json"})
+              with u.urlopen(req,timeout=600) as f: r=json.load(f)
+              print("RESULT",round(time.monotonic()-start,1),r["eval_count"],json.dumps(r["message"]["content"],ensure_ascii=False))
+          for i in [0,6]:
+              keys=list(map(str,range(i+1,i+7)))
+              ask("Для каждого ID напиши заголовок по-русски до 12 слов. Сохрани числа, неопределённость и масштаб. Переводи английский. Для рекламы пиши AD, для ДТП пиши OMIT. Сохрани ID.", "\n".join("["+k+"] "+data[int(k)-1] for k in keys),keys)
+          ask("Какие два номера описывают одно событие? В поле pair запиши их через запятую. В term объясни ASR новичку. В idea предложи применение распознавания речи в приложении учёта расходов. В english дай английский глагол с русским переводом и коротким английским примером. До 14 слов на поле.","\n".join(str(i+1)+" "+v for i,v in enumerate(data[:6])),["pair","term","idea","english"])
+          PY
