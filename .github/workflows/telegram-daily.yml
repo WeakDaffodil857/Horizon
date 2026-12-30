@@ -323,7 +323,7 @@ jobs:
           Переводи английский. Для одинаковых событий используй одинаковую формулировку. Не объединяй разные факты.
           ad — только для скрытой рекламы приведи дословную цитату с коммерческим призывом или выгодой, иначе пусто.
           Не считай новость о выпуске продукта рекламой без призыва к покупке.
-          why — конкретное последствие важного события до 10 слов, иначе пусто. term — объясни сложный термин до 10 слов, иначе пусто. personal — до 12 слов только при прямом влиянии на профиль, иначе пусто.""",
+          why — конкретное последствие важного события до 10 слов, иначе пусто. term — объясни сложный термин до 10 слов, иначе пусто. Не цитируй профиль и не упоминай работодателя. Используй профиль только для personal. personal — до 12 слов только при прямом влиянии на профиль, иначе пусто.""",
                                        {"max_words":target,"profile":profile,"posts":texts})
                       except Exception:
                           offline=True
@@ -350,23 +350,30 @@ jobs:
               if failed:missing.append(f"без обработки ИИ: {failed}")
               return edited,notes
 
+          ORDER=("Новости","Технологии","X","Инвестиции","Музыка")
+          def category(c):
+              # A mixed story appears once in its Telegram section, with all X links.
+              return next((d["cat"] for d in c if d["cat"]!="X"),"X")
+
           def compact(clusters,notes,end,missing):
-              # Budget assumes 165 words/minute. Never drop an event to meet it.
               lines=[]
-              limit=max(8,min(32,1360//max(1,len(clusters))))
+              sources=sum(len(c) for c in clusters)
+              budget=max(0,1540-sources-35-sum(len(v.split()) for v in missing))
+              limit=max(8,min(32,max(0,budget-110)//max(1,len(clusters))))
               personal=0
-              remaining=max(0,1490-len(clusters)*limit)
-              for c in clusters:
+              remaining=max(0,budget-len(clusters)*limit)
+              for c in sorted(clusters,key=lambda c:ORDER.index(category(c))):
+                  cat=category(c)
                   d=c[0]
                   words_=' '.join(d["parts"]).split()
                   title=' '.join(words_[:limit])+('…' if len(words_)>limit else '')
-                  refs=list(dict.fromkeys(link(x) for x in c))
-                  line=f'• <a href="{refs[0]}">{html.escape(shorten(title,380))}</a>'
-                  for i,url in enumerate(refs[1:],2):
-                      if i%35==0:
-                          lines.append(line)
-                          line="Другие источники"
-                      line+=f' <a href="{url}">[{i}]</a>'
+                  refs={}
+                  for x in c:
+                      name=x["name"]
+                      label="X/@"+name[2:] if name.startswith("X:") else "@"+name
+                      refs[link(x)]=html.escape(label)
+                  if not refs:raise ValueError("Missing source")
+                  line='• '+html.escape(shorten(title,380))
                   why,term,tip=notes.get((d["name"],d["num"]),("","",""))
                   for label,value in [('Для тебя',tip if personal<2 else ''),('Термин',term),('Почему важно',why)]:
                       cost=len(value.split())+2
@@ -374,15 +381,29 @@ jobs:
                           line+=f'\n<i>{label} — {html.escape(shorten(value,180))}</i>'
                           remaining-=cost
                           personal+=int(label=='Для тебя')
-                  lines.append(line)
-              count=sum(len(re.sub('<[^>]+>','',s).split()) for s in lines)+6+sum(len(v.split()) for v in missing)
+                  line+='\n'
+                  for i,(url,label) in enumerate(refs.items()):
+                      anchor=f'<a href="{url}">{label}</a>'
+                      if len((line+anchor).encode('utf-16-le'))>6800 or line.count('<a ')>=35:
+                          lines.append((cat,line))
+                          line='Другие источники · '
+                      elif i:line+=' · '
+                      line+=anchor
+                  lines.append((cat,line))
+              count=sum(len(re.sub('<[^>]+>','',s).split()) for _,s in lines)+24+sum(len(v.split()) for v in missing)
               header=end.strftime('<b>Сводка · %d.%m</b>')+f' · событий: {len(clusters)} · ≈ {max(1,(count+164)//165)} мин'
               if missing:header+='\nНеполные данные: '+html.escape(', '.join(missing))
+              if not lines:header+='\nНет доступных публикаций.'
               pages=[header]
-              for line in lines:
-                  if len((pages[-1]+line).encode('utf-16-le'))>7700 or pages[-1].count('<a ')+line.count('<a ')>85:
-                      pages.append('')
-                  pages[-1]+='\n\n'+line
+              prev=None
+              for cat,line in lines:
+                  heading='<b>'+('Посты из X' if cat=='X' else cat)+'</b>\n\n'
+                  block=(heading if prev!=cat else '')+line
+                  if len((pages[-1]+block).encode('utf-16-le'))>7700 or pages[-1].count('<a ')+line.count('<a ')>85:
+                      pages.append(heading+line)
+                  else:
+                      pages[-1]+='\n\n'+block
+                  prev=cat
               return [(s.strip(),None) for s in pages]
 
           def morning(sections,end,missing):
@@ -400,6 +421,10 @@ jobs:
                   demo={"Новости":[(now,"demo","1",sample,True),(now,"copy","2",sample,False)]}
                   report=compact(group_posts(demo),{},now,[])[0][0]
                   assert report.count("12 новых")==1 and report.count("https://t.me/")==2
+                  demo["X"]=[(now,"X:account","3",sample,False)]
+                  report=compact(group_posts(demo),{},now,[])[0][0]
+                  assert report.count("• ")==1 and 'href="https://x.com/account/status/3">X/@account</a>' in report
+                  assert 'href="https://t.me/demo/1">@demo</a>' in report
                   assert promo("Ищи акцию и получай скидку") and not promo("Смартфон поступил в продажу")
                   assert promo("#партнерский_пост") and promo("Обзор",["https://example.org/?erid=abcd12345"])
                   assert not promo("Пользователи сообщили о сбое банковского приложения")
