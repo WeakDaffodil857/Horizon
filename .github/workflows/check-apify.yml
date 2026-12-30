@@ -1,6 +1,9 @@
 name: Check X profiles via Apify
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/check-apify.yml']
 permissions:
   contents: read
 concurrency: apify-profile-check
