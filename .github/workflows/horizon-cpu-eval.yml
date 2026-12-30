@@ -12,13 +12,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: ['qwen3:4b', 'gemma3:4b', 'qwen2.5:7b']
+        model: ['qwen3:4b', 'gemma4:e4b', 'gemma4:12b', 'bge-m3']
     env:
       MODEL: ${{ matrix.model }}
     steps:
       - name: Load model on GitHub runner
         run: |
-          docker run -d --name llm --memory=11g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
           curl -fsS --retry 15 --retry-delay 2 --retry-connrefused http://127.0.0.1:11434/
           docker exec llm ollama pull "$MODEL" >/tmp/model 2>&1 || { tail -c 500 /tmp/model; exit 1; }
           docker exec llm ollama list
@@ -43,11 +43,18 @@ jobs:
           def ask(task,items,keys):
               schema=dict(type="object",properties={k:dict(type="string",maxLength=145) for k in keys},required=keys,additionalProperties=False)
               payload=dict(model=os.environ["MODEL"],stream=False,format=schema,options=dict(temperature=0,seed=42,num_ctx=4096,num_predict=1000,num_thread=4),messages=[dict(role="user",content=items+"\n\n"+task+" Верни JSON.")])
-              if os.environ["MODEL"].startswith("qwen3:"):payload["think"]=False
+              payload["think"]=False
               start=time.monotonic()
               req=u.Request("http://127.0.0.1:11434/api/chat",json.dumps(payload).encode(),{"Content-Type":"application/json"})
               with u.urlopen(req,timeout=600) as f: r=json.load(f)
               print("RESULT",round(time.monotonic()-start,1),r["eval_count"],json.dumps(r["message"]["content"],ensure_ascii=False))
+          if os.environ["MODEL"]=="bge-m3":
+              extra=["Telegram добавил новую тему оформления чата.","Telegram выпустил TinyASR для автономной расшифровки речи.","В канадском Spotify часть слушателей тестирует инструмент создания плейлистов.","Spotify повысил цену подписки в Канаде.","В Дудинке подключили к отоплению 100 из 126 домов.","В Дудинке восстановили электроснабжение в 100 из 126 домов."]
+              req=u.Request("http://127.0.0.1:11434/api/embed",json.dumps(dict(model="bge-m3",input=data+extra)).encode(),{"Content-Type":"application/json"})
+              with u.urlopen(req,timeout=300) as f: vec=json.load(f)["embeddings"]
+              for i,j in [(4,5),(4,14),(4,13),(12,15),(12,16),(8,17),(8,18)]:
+                  print("SIM",i,j,round(sum(a*b for a,b in zip(vec[i-1],vec[j-1])),4))
+              quit()
           for i in [0,6]:
               keys=list(map(str,range(i+1,i+7)))
               ask("Для каждого ID напиши заголовок по-русски до 12 слов. Сохрани числа, неопределённость и масштаб. Переводи английский. Для рекламы пиши AD, для ДТП пиши OMIT. Сохрани ID.", "\n".join("["+k+"] "+data[int(k)-1] for k in keys),keys)
