@@ -16,6 +16,12 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m pip install --disable-pip-version-check beautifulsoup4==4.13.4 soupsieve==2.7 typing_extensions==4.14.0
+      - uses: actions/cache/restore@v4
+        if: github.event_name == 'schedule'
+        with:
+          path: .digest-state/terms
+          key: glossary-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: glossary-v1-
       - name: Start Qwen on the runner
         if: github.event_name == 'schedule'
         continue-on-error: true
@@ -303,12 +309,30 @@ jobs:
               with request.urlopen(req,timeout=240) as r:
                   return json.loads(json.load(r)["message"]["content"])
 
+          import hashlib,hmac
+          from pathlib import Path
+          history=Path(".digest-state/terms")
+          def fingerprint(term):
+              key=re.split(r"\s*[(—:]",term)[0]
+              key=re.sub(r"[^a-zа-я0-9]+","",key.casefold().replace("ё","е"))
+              return hmac.new(token.encode(),(chat+"|"+key).encode(),hashlib.sha256).hexdigest() if key else ""
+
+          def remember(report):
+              keys={fingerprint(html.unescape(s)) for s in re.findall(r'<i>Термин — ([^<]+)</i>',report)}
+              if keys:
+                  history.parent.mkdir(exist_ok=True)
+                  with history.open("a") as out:
+                      for k in keys:print(k,file=out)
+
+          def excluded(body):
+              return bool(re.search(r'(?i)\b(?:дтп|автокатастроф\w*|убийств\w*|сплет(?:н|ен)\w*|знаменитост\w*|murder\w*|celebrity|celebrities|gossip|car crash|traffic accident)\b',body[:200]))
+
           def edit_all(sections,missing):
               # Every post gets a stable source key even if the model omits an ID.
-              rows=[(cat,row) for cat,items in sections.items() for row in items if not promo(row[3])]
+              rows=[(cat,row) for cat,items in sections.items() for row in items if not promo(row[3]) and not excluded(row[3])]
               edited={cat:[] for cat in sections}
               notes={}
-              profile=os.getenv("PROFILE","").strip()[:2000]
+              profile=os.getenv("PROFILE","").strip()[:3000]
               failed=0
               offline=False
               target=max(8,min(16,1360//max(1,len(rows))))
@@ -318,12 +342,14 @@ jobs:
                   answer={}
                   if not offline:
                       try:
-                          answer=model("""Для КАЖДОГО ID дай объект по схеме {"0":{"news":"краткий факт","ad":"","term":"","why":"","personal":""}}.
+                          answer=model("""Для КАЖДОГО ID дай объект по схеме {"0":{"news":"краткий факт","ad":"","term":"","english":"","exclude":"","why":"","personal":""}}.
           news — информативная новость на русском, не более указанного max_words слов, субъект, действие, результат, сохрани отрицание и статус слуха.
           Переводи английский. Для одинаковых событий используй одинаковую формулировку. Не объединяй разные факты.
           ad — только для скрытой рекламы приведи дословную цитату с коммерческим призывом или выгодой, иначе пусто.
           Не считай новость о выпуске продукта рекламой без призыва к покупке.
-          why — конкретное последствие важного события до 10 слов, иначе пусто. term — объясни сложный термин до 10 слов, иначе пусто. Не цитируй профиль и не упоминай работодателя. Используй профиль только для personal. Для личного проекта отличай работу над продуктом от основной профессии. Не придумывай связи и не давай советов по покупке активов. personal — до 12 слов только при прямом влиянии на профиль, иначе пусто.""",
+          why — конкретное последствие важного события до 10 слов, иначе пусто. exclude — если основная тема ДТП, убийство, сплетни или знаменитости, верни accident, murder, gossip или celebrity соответственно, иначе пусто.
+          term — только для сложного термина из новости, до 20 слов: «термин — простое объяснение». При связи с проектом добавь конкретный пример. Для аббревиатуры сначала сокращение, затем расшифровка в скобках.
+          english — одно полезное английское слово по теме, перевод и простой английский пример до 12 слов вместе, формат «word — перевод. Example.». Не цитируй профиль и не упоминай работодателя. Учитывай уровень знаний из профиля при выборе слов и терминов. Для личного проекта отличай работу над продуктом от основной профессии. Не придумывай связи и не давай советов по покупке активов. personal — до 12 слов только при прямом влиянии на профиль, иначе пусто.""",
                                        {"max_words":target,"profile":profile,"posts":texts})
                       except Exception:
                           offline=True
@@ -336,6 +362,7 @@ jobs:
                       def field(k):
                           v=item.get(k) if isinstance(item,dict) else None
                           return " ".join(v.split()) if isinstance(v,str) and not re.search(r'https?://|t\.me/',v) else ""
+                      if field("exclude") in {"accident","murder","gossip","celebrity"}:continue
                       quote=field("ad")
                       if len(quote)>=10 and quote in " ".join(body.split()) and re.search(
                           r'закаж|скидк|успей|покупай|приобрет|промокод|переходи|оформляй|купить по|подключай|buy now|subscribe now',quote,re.I):
@@ -345,7 +372,7 @@ jobs:
                           failed+=1
                           title=" ".join(sentences(body)) or " ".join(body.split())
                       else:
-                          notes[n,num]=(field("why"),field("term"),field("personal") if profile else "")
+                          notes[n,num]=(field("why"),field("term"),field("personal") if profile else "",field("english"))
                       edited[cat].append((t,n,num,title,media))
               if failed:missing.append(f"без обработки ИИ: {failed}")
               return edited,notes
@@ -358,8 +385,10 @@ jobs:
           def compact(clusters,notes,end,missing):
               lines=[]
               sources=sum(len(c) for c in clusters)
-              budget=max(0,1540-sources-35-sum(len(v.split()) for v in missing))
-              limit=max(8,min(32,max(0,budget-110)//max(1,len(clusters))))
+              budget=max(0,1510-2*sources-35-sum(len(v.split()) for v in missing))
+              limit=max(6,min(32,max(0,budget-110)//max(1,len(clusters))))
+              seen=set(history.read_text().splitlines()) if history.exists() else set()
+              taught=False
               personal=0
               remaining=max(0,budget-len(clusters)*limit)
               for c in sorted(clusters,key=lambda c:ORDER.index(category(c))):
@@ -374,10 +403,15 @@ jobs:
                       refs[link(x)]=html.escape(label)
                   if not refs:raise ValueError("Missing source")
                   line='• '+html.escape(shorten(title,380))
-                  why,term,tip=notes.get((d["name"],d["num"]),("","",""))
-                  for label,value in [('Для тебя',tip if personal<2 else ''),('Термин',term),('Почему важно',why)]:
+                  why,term,tip,english=notes.get((d["name"],d["num"]),("","","",""))
+                  key=fingerprint(term)
+                  if not key or key in seen or '—' not in term:term=''
+                  if taught or not re.match(r'[A-Za-z].*—.*[а-яё].*[A-Za-z]',english,re.I):english=''
+                  for label,value in [('Английский',english),('Для тебя',tip if personal<2 else ''),('Термин',term),('Почему важно',why)]:
                       cost=len(value.split())+2
-                      if value and cost<=min(remaining,18):
+                      if value and cost<=min(remaining,23) and len(value)<=180:
+                          if label=='Термин':seen.add(key)
+                          if label=='Английский':taught=True
                           line+=f'\n<i>{label} — {html.escape(shorten(value,180))}</i>'
                           remaining-=cost
                           personal+=int(label=='Для тебя')
@@ -410,7 +444,7 @@ jobs:
               edited,notes=edit_all(sections,missing)
               raw={(n,num):b for rows in sections.values() for _,n,num,b,_ in rows}
               clusters=group_posts(edited,raw)
-              clusters.sort(key=lambda c:(bool(notes.get((c[0]["name"],c[0]["num"]),("","",""))[2]),len(c)),reverse=True)
+              clusters.sort(key=lambda c:(bool(notes.get((c[0]["name"],c[0]["num"]),("","","",""))[2]),len(c)),reverse=True)
               return compact(clusters,notes,end,missing)
 
           msk=dt.timezone(dt.timedelta(hours=3))
@@ -455,7 +489,14 @@ jobs:
               sections["X"]=collect_x(start,end,missing)
               for i,(report,preview) in enumerate(morning(sections,end,missing)):
                   send(report,url=preview,silent=i>0)
+                  remember(report)
               if missing: print("::warning::Incomplete source or AI coverage")
 
           if __name__=="__main__": main()
           PY
+
+      - uses: actions/cache/save@v4
+        if: always() && github.event_name == 'schedule' && hashFiles('.digest-state/terms') != ''
+        with:
+          path: .digest-state/terms
+          key: glossary-v1-${{ github.run_id }}-${{ github.run_attempt }}
