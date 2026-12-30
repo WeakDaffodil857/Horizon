@@ -1,0 +1,24 @@
+name: X sources one
+on:
+  push:
+    paths: ['.github/workflows/x-public-one.yml']
+permissions: {contents: read}
+jobs:
+  feeds:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          python3 - <<'PY'
+          import urllib.request as r,re,json,time
+          urls=['syndication.twitter.com/srv/timeline-profile/screen-name/OpenAI','xcancel.com/OpenAI','twstalker.com/OpenAI','www.twstalker.com/OpenAI','www.sotwe.com/OpenAI','nitter.net/OpenAI','nitter.perennialte.ch/OpenAI','rsshub.app/twitter/user/OpenAI','www.twstalker.com/karpathy','www.twstalker.com/joinxacademy']
+          for u in urls:
+              try:
+                  with r.urlopen('https://'+u,timeout=7) as f:
+                      s=f.read(2500000).decode(errors='ignore')
+                      ids=re.findall(r'(?:status/|id_str":\s*")(\d{16,20})',s)
+                      print('Feed',u,len(s),len(ids),max(ids,default='-'),s.count('tweet-text'),s.count('tweetText'))
+              except Exception as e: print('Feed',u,getattr(e,'code',type(e).__name__))
+          PY
