@@ -343,6 +343,31 @@ def summarize(clusters):
         print('Pass',int(retry)+1,'verified',sum(bool(d.get('verified')) for d in docs.values()),dict(stats),flush=True)
         stats.clear()
 
+def repair_x(clusters):
+    if not ready:return
+    pending=[c[0] for c in clusters if c[0]['cat']=='X' and not c[0].get('drop') and not c[0].get('verified')]
+    for mode in ('Переведи на русский простыми словами, без вводных фраз. До 30 слов.', 'Кратко передай по-русски основную мысль автора, включая оговорки. До 20 слов.'):
+        for offset in range(0,len(pending),4):
+            if time.time()>deadline-100:return
+            batch=pending[offset:offset+4]
+            data={str(i):d['body'][:2600] for i,d in enumerate(batch) if not d.get('verified') and not d.get('drop')}
+            if not data:continue
+            try:
+                texts=gem(mode+' Короткий пост можно перевести буквально. Сохрани вопрос, мнение, прогноз, отрицание, имена и единицы. Не выдумывай контекст. Не добавляй ссылки или @ники.',data,list(data))
+                pairs={}
+                for k,b in data.items():
+                    s=texts.get(k,'')
+                    if (len(s)<=300 and re.search('[а-яё]',s,re.I) and facts(s)<=facts(b)
+                        and not s.endswith(('…','...')) and s.casefold().rstrip('.') not in b.casefold()):
+                        pairs[k]=[b,s]
+                if not pairs:continue
+                votes=gem('Пары [пост, русский перевод или пересказ]. OK только если точный смысл, авторство, числа, статус и степень уверенности сохранены. Без домыслов. Рекламу пометь AD, исключённые темы (ДТП, убийства, сплетни) OMIT, сомнительное NO.',pairs,list(pairs),8)
+                for k,(_,s) in pairs.items():
+                    if votes.get(k)=='OK':batch[int(k)].update(title=s,verified=True)
+                    elif votes.get(k) in ('AD','OMIT'):batch[int(k)]['drop']=True
+            except Exception as exc:print('X translation error',type(exc).__name__)
+    if pending:print('X retries, verified',len(pending),sum(bool(d.get('verified')) for d in pending))
+
 def extras(clusters):
     profile=os.getenv('PROFILE','').strip()[:3000]
     if not ready or not clusters or time.time()>deadline-60:return
@@ -392,6 +417,8 @@ def render(clusters,end,missing):
         for c in by[cat]:
             d=c[0]
             line='<b>'+html.escape(d['title'])+'</b>' if d['title'] else '↗ '+html.escape(topic(d))
+            if cat=='X' and not d['title']:
+                line='⚠️ Не удалось подтвердить перевод. Оригинал →'
             if d.get('emoji') and not leading_emoji(d['title']):
                 line=d['emoji']+' '+line
             for i in range(0,len(c),30):
@@ -467,6 +494,7 @@ def run(native_preview=None):
         import asyncio
         clusters=asyncio.run(native_preview(clusters)) if clusters else []
     else:summarize(clusters)
+    repair_x(clusters)
     clusters=[c for c in clusters if not c[0].get('drop')]
     extras(clusters)
     pages=render(clusters,end,missing)
