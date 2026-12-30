@@ -205,20 +205,28 @@ guards=[r'не\b|нет\b|нельзя|без\b|отказ|отмен',r'мож�
 def risk(s):
     return {j for j,p in enumerate(guards) if re.search(r'\b(?:'+p+')',s,re.I)}
 
-def valid(b,h):
-    if not 3<=len(h.split())<=14 or not re.search('[а-яё]',h,re.I) or h.endswith(('…','...',':',',')):return False
-    if not facts(h)<=facts(b):return False
-    for pattern in (r'скрыт|hidden',r'утеч|leak|слух|rumou?r',r'законопроект|проект закона',r'бета|beta',r'тестир|эксперимент|testing'):
-        if re.search(pattern,b,re.I) and not re.search(pattern,h,re.I):return False
+def issue(b,h):
+    if not 3<=len(h.split())<=14 or not re.search('[а-яё]',h,re.I) or h.endswith(('…','...',':',',')):return 'Напиши законченную фразу по-русски, 6–10 слов'
+    if not facts(h)<=facts(b):return 'Убери добавленные числа, не округляй'
+    for label,pattern in zip(('скрытая функция','утечка или слух','законопроект','бета-версия','тестирование'),(r'скрыт|hidden',r'утеч|leak|слух|rumou?r',r'законопроект|проект закона',r'бета|beta',r'тестир|эксперимент|testing')):
+        if re.search(pattern,b,re.I) and not re.search(pattern,h,re.I):return 'Уточни статус по источнику: '+label
     for unit in ('млрд','млн','тыс','км','гб','мб','₽','$','€'):
-        if unit in h.lower() and unit not in b.lower():return False
+        if unit in h.lower() and unit not in b.lower():return 'Используй только исходные единицы измерения'
     # Compare scope in the lead. The model separately checks the entire supplied passage.
     lead=re.split(r'[!?\n]|\.\s',b,1)[0]
-    if (risk(lead)-risk(h))&{1,5,6,8,10}:return False
+    def scope(gap):
+        labels=['отрицание','вероятность','находка в коде','тестирование','авторство','планы','предложение','приблизительность','слух','частичный доступ','только','Android','iOS или iPhone']
+        return 'Сохрани оговорки из источника: '+', '.join(labels[i] for i in sorted(gap))
+    gap=(risk(lead)-risk(h))&{1,5,6,8,10}
+    if gap:return scope(gap)
     if re.search(r'(?i)доступн|запуст|выпуст|появил|представил|добавил|вышл',h):
-        if (risk(b)-risk(h))&{1,2,3,5,6,8,9,10,11,12}:return False
-    if facts(h) and 7 in risk(lead)-risk(h):return False
-    return True
+        gap=(risk(b)-risk(h))&{1,2,3,5,6,8,9,10,11,12}
+        if gap:return scope(gap)
+    if facts(h) and 7 in risk(lead)-risk(h):return 'Сохрани приблизительность числа или опусти число'
+    return ''
+
+def valid(b,h):
+    return not issue(b,h)
 
 def topic(d):
     body=d['body']
@@ -303,9 +311,9 @@ def summarize(clusters):
             b=d['body']
             if not h:d['reason']='нет ответа'
             elif h in ('AD','OMIT'):pass
-            elif not valid(b,h):d['reason']='проверь числа, статус, ограничения и длину'
-            elif len(h)>112 or len(h.split())>11:d['reason']='сократи'
-            elif len(h.split())>6 and h.casefold() in b.casefold():d['reason']='перефразируй'
+            elif problem:=issue(b,h):d['reason']=problem
+            elif len(h)>112 or len(h.split())>11:d['reason']='Сократи до 7 слов, убери второстепенные детали'
+            elif len(h.split())>6 and h.casefold() in b.casefold():d['reason']='Измени порядок слов и глагол, избегай дословной цитаты'
             else:checks[k]=[b[:1700],h];continue
             if h in ('AD','OMIT'):checks[k]=[b[:1700],h]
             else:stats[d['reason']]+=1
@@ -316,7 +324,7 @@ def summarize(clusters):
             if h in ('AD','OMIT') and v==h:d['drop']=True
             elif h not in ('AD','OMIT') and v=='OK':d.update(title=h,verified=True)
             else:
-                d['reason']='исправь смысл' if v else 'нет проверки'
+                d['reason']='Заново определи субъект и действие, не усиливай утверждение' if v else 'нет проверки'
                 stats[d['reason']]+=1
     for retry in (False,True):
         keys=[k for k,d in docs.items() if not d.get('drop') and not d.get('verified')]
@@ -412,6 +420,9 @@ def run():
         d=dict(name='kod_ru',num='123',cat='Технологии',title='В приложении нашли скрытый пункт',detail='Пока в тесте')
         pages=render([[d],[dict(d,num='124')]],end,[])
         assert len(pages)==1 and pages[0].count('href=')==2 and '\n\n<b>В приложении' in pages[0]
+        assert 'числа' in issue('Цена выросла на 5%','Цена выросла на 6%')
+        assert 'только' in issue('Доступно только на Android','Доступно на Android')
+        assert valid('В приложении обнаружили скрытый пункт','В приложении нашли скрытый пункт')
         sample=[[dict(d,num=str(i),detail='RAW POST')] for i in range(1,151)]
         pages=render(sample,end,[])
         assert len(pages)<=4 and ''.join(pages).count('href=')==150 and 'RAW POST' not in ''.join(pages)
