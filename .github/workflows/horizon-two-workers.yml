@@ -1,0 +1,102 @@
+name: horizon-two-workers
+on:
+  push:
+    paths: ['.github/workflows/horizon-two-workers.yml', 'horizon_pair.py']
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prepare:
+    if: github.repository == 'WeakDaffodil857/Horizon' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        idx: [0, 1]
+    env:
+      IDX: ${{ matrix.idx }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - name: Process synthetic events
+        run: |
+          sudo mkdir -p /mnt/models
+          docker run -d --name llm --memory=14g -v /mnt/models:/root/.ollama -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          uv sync --frozen --no-dev
+          uv pip install pymorphy3
+          for m in bge-m3 gemma4:e4b; do docker exec llm ollama pull "$m" >/tmp/pull 2>&1 || { tail -c 300 /tmp/pull; exit 1; }; done
+          .venv/bin/python -u horizon_pair.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.idx }}
+          retention-days: 1
+          path: |
+            shard*.json
+            meta*.json
+  preview:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: |
+          python - <<'PY'
+          import json,re,html
+          from pathlib import Path
+          assert Path('meta0.json').read_bytes()==Path('meta1.json').read_bytes()
+          rows,terms=json.loads(Path('meta0.json').read_text())
+          docs={r['id']:r for r in rows}
+          parts=[json.loads(Path(f'shard{i}.json').read_text()) for i in range(2)]
+          out=sum(parts,[])
+          assert sorted(i for x in out for i in x['ids'])==sorted(i for i,d in docs.items() if d['truth']>=0)
+          assert len(out)==100
+          seen=set()
+          messages=[]
+          def units(s):return len(s.encode('utf-16-le'))//2
+          for cat in ['Новости','Технологии','Инвестиции','Музыка']:
+              heading='<b>'+cat+'</b>'
+              chunk=heading
+              cover=None
+              for x in sorted([a for a in out if a['cat']==cat],key=lambda a:-a['score']):
+                  g=[docs[i] for i in x['ids']]
+                  assert len({d['truth'] for d in g})==1
+                  print('ITEM',g[0]['truth'],x['mode'],json.dumps(x['msg'],ensure_ascii=False))
+                  assert not re.search(r'значимость|\b\d+/10\b',x['msg'],re.I)
+                  links=' · '.join(f"""<a href="{html.escape(d['url'])}">{html.escape(d['src'])} {d['id']}</a>""" for d in g)
+                  text=html.escape(x['msg'])
+                  for pat,definition,url in terms:
+                      if pat not in seen and re.search(pat,x['msg'],re.I):
+                          text+=f'\n<i>{html.escape(definition)}</i> <a href="{url}">Справка</a>'
+                          seen.add(pat)
+                  text+='\n'+links
+                  if units(chunk)+units(text)>3800:
+                      messages.append((chunk,cover))
+                      chunk,cover=heading,None
+                  chunk+='\n\n'+text
+                  cover=cover or next((d['url'] for d in g if d['media']),None)
+              if chunk!=heading:messages.append((chunk,cover))
+          payload=[]
+          for msg,cover in messages:
+              assert units(msg)<=4096 and (cover is None or cover in msg)
+              payload.append(dict(text=msg,parse_mode='HTML',link_preview_options=dict(url=cover,prefer_large_media=True) if cover else dict(is_disabled=True)))
+          assert sorted(re.findall('href="(https://example.org/[^"]+)"',''.join(m['text'] for m in payload)))==sorted(x['url'] for x in rows if x['truth']>=0)
+          assert len({docs[x['ids'][0]]['truth'] for x in out})==100
+          Path('telegram-preview.json').write_text(json.dumps(payload,ensure_ascii=False,indent=2))
+          Path('preview.html').write_text('<meta charset=utf-8><title>Тест Horizon</title><style>body{background:#e5efee;max-width:680px;margin:auto;font:16px/1.5 system-ui}article{padding:18px;background:white;border-radius:16px;margin:20px;white-space:pre-wrap}a{color:#176391}</style><h2>Вымышленные новости</h2>'+''.join('<article>'+m['text']+'</article>' for m in payload))
+          print('RESULT',len(out),len(messages),len(seen),sum(x['mode']=='direct' for x in out),sum(x['mode']=='source' for x in out),sum(bool(x['issues']) for x in out),[len(p) for p in parts])
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: draft
+          retention-days: 5
+          path: |
+            preview.html
+            telegram-preview.json
