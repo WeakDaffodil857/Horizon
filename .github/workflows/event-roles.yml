@@ -1,0 +1,64 @@
+name: Horizon event roles
+on:
+  push:
+    branches: ['codex/event-check']
+    paths: ['.github/workflows/event-roles.yml']
+permissions:
+  contents: read
+concurrency: check-events
+jobs:
+  preview:
+    if: github.repository == 'WeakDaffodil857/Horizon' && github.run_number == 1 && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 135
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dc3d4c090f936d704ef6dc7ccb67e5550eef5646
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+      - name: Check native profiles and require embeddings
+        run: |
+          uv sync --locked
+          sed -i 's/except Exception:vectors=\[\]/except Exception:raise/' horizon_morning.py
+          EVENT=test TOKEN='' CHAT='' .venv/bin/python -c 'import native_b as n; n.registry()'
+      - name: Start BGE-M3 and Gemma 4 on the GitHub runner
+        continue-on-error: true
+        timeout-minutes: 14
+        run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in bge-m3 gemma4:12b; do
+            if docker exec llm ollama pull "$m" >/tmp/model 2>&1; then
+              if [ "$m" = bge-m3 ]; then echo BGE=yes >> "$GITHUB_ENV"; else echo GEMMA=yes >> "$GITHUB_ENV"; fi
+            else
+              echo "::warning::Could not load $m"
+            fi
+          done
+      - name: Verify grouping without delivery
+        run: |
+          EVENT=test TOKEN='' CHAT='' .venv/bin/python -u - <<'PY'
+          import native_b as n, horizon_morning as h, time
+          h.ready=True
+          h.deadline=time.time()+1800
+          texts=[
+            'Anthropic заблокировала инженерам SpaceX и Tesla доступ к моделям Claude из-за использования данных для обучения Grok.',
+            'Инженеры SpaceX более года тайно обучали модель Grok на ответах Claude через личные аккаунты и сторонние сервисы.',
+            'SpaceX тайно использовала модели Claude для обучения Grok, что привело к юридическому конфликту с компанией Anthropic.',
+            'Anthropic обновила дизайн мобильного приложения Claude для iOS.']
+          now=h.dt.datetime.now(h.msk)
+          rows=[dict(name=name,cat='Технологии' if i else 'Новости',num=str(i+1),body=texts[i],t=now) for i,name in enumerate(['bbbreaking','kod_ru','rozetked','kod_ru'])]
+          groups=h.group(rows)
+          print('Groups',[[x['num'] for x in c] for c in groups])
+          assert sorted(len(c) for c in groups)==[1,3]
+          c=max(groups,key=len)
+          assert c[0]['cat']=='Технологии' and {x['num'] for x in c}=={'1','2','3'}
+          result=n.daily([c])
+          print('Verified',result[0][0].get('verified'),result[0][0]['title'])
+          assert result[0][0].get('verified')
+          page=''.join(h.render(result,now,[]))
+          assert page.count('href=')==3
+          PY
