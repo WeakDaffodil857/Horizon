@@ -19,7 +19,7 @@ jobs:
       - name: Load model on GitHub runner
         run: |
           docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
-          curl -fsS --retry 15 --retry-delay 2 --retry-connrefused http://127.0.0.1:11434/
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
           docker exec llm ollama pull "$MODEL" >/tmp/model 2>&1 || { tail -c 500 /tmp/model; exit 1; }
           docker exec llm ollama list
       - name: Evaluate the same public and fictional examples
