@@ -43,6 +43,7 @@ jobs:
           done
       - name: Check safeguards or send scheduled briefing
         env:
+          APIFY_TOKEN: ${{ github.event_name == 'schedule' && secrets.APIFY_TOKEN || '' }}
           PROFILE: ${{ github.event_name == 'schedule' && secrets.HORIZON_PROFILE || '' }}
           TOKEN: ${{ github.event_name == 'schedule' && secrets.TELEGRAM_BOT_TOKEN || '' }}
           CHAT: ${{ github.event_name == 'schedule' && secrets.TELEGRAM_CHAT_ID || '' }}
