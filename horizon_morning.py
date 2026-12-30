@@ -67,41 +67,42 @@ def collect(channel, start, end, rows):
         before=min(ids)
         time.sleep(1)
     raise ValueError("limit")
-from email.utils import parsedate_to_datetime
-from urllib.parse import urlsplit
-import xml.etree.ElementTree as ET
 
-def parse_feed(raw,user,start,end):
-    if len(raw)>1000000 or b'<!DOCTYPE' in raw.upper():
-        raise ValueError("invalid feed")
-    channel=ET.fromstring(raw).find("channel")
-    if channel is None or urlsplit(channel.findtext("link","")).path.strip("/").lower()!=user.lower():
-        raise ValueError("wrong account")
-    entries={}
-    for item in channel.findall("item"):
-        path=urlsplit(item.findtext("link","")).path
-        match=re.fullmatch("/"+re.escape(user)+r"/status/(\d+)/?",path,re.I)
-        if not match: continue
-        stamp=parsedate_to_datetime(item.findtext("pubDate"))
-        body=html.unescape(item.findtext("title","")).strip()
-        if start<=stamp<end and body and not promo(body):
-            num=match[1]
-            entries[num]=(stamp,"X:"+user,num,body,False)
-    return list(entries.values())
+def x_posts(rows, users, start, end):
+    allowed={u.lower():u for u in users}
+    found={}
+    for row in rows:
+        if not isinstance(row,dict) or row.get('is_retweet') or row.get('is_reply'):continue
+        name=allowed.get(str(row.get('author_username','')).lstrip('@').lower())
+        num=str(row.get('tweet_id',''))
+        body=row.get('text')
+        if not name or not num.isdigit() or not isinstance(body,str) or not body.strip():continue
+        if not re.fullmatch(r'https://(?:www\.)?(?:x|twitter)\.com/'+re.escape(name)+'/status/'+num+r'/?(?:\?.*)?',str(row.get('tweet_url','')),re.I):continue
+        try:stamp=dt.datetime.fromisoformat(row['created_at'].replace('Z','+00:00'))
+        except (ValueError,KeyError,AttributeError):continue
+        if stamp.tzinfo and start<=stamp<end:
+            found[num]=(stamp,'X:'+name,num,html.unescape(body).strip(),False)
+    return list(found.values())
 
 def collect_x(start,end,missing):
-    with open("data/x-sources.json") as f:
-        users=json.load(f)["sources"]["twitter"]["users"]
-    rows=[]
-    for user in users:
-        try:
-            if not re.fullmatch(r"[A-Za-z0-9_]{1,15}",user): raise ValueError()
-            with request.urlopen("https://nitter.perennialte.ch/"+user+"/rss",timeout=10) as r:
-                rows.extend(parse_feed(r.read(1000001),user,start,end))
-        except Exception:
-            missing.append("X @"+user)
-        time.sleep(1)
-    return rows
+    with open('data/x-sources.json') as f:users=json.load(f)['sources']['twitter']['users']
+    try:
+        secret=os.environ['APIFY_TOKEN'].strip()
+        if not secret or len(set(u.lower() for u in users))!=len(users):raise ValueError()
+        hours=max(1,math.ceil((dt.datetime.now(msk)-start).total_seconds()/3600))
+        data=dict(profiles=users,includeRetweets=False,includeReplies=False,
+                  maxResultsPerInput=6,maxResults=min(78,6*len(users)),startDate=f'{hours} hours')
+        url='https://api.apify.com/v2/acts/coregent~x-tweet-scraper/run-sync-get-dataset-items?maxTotalChargeUsd=0.156&timeout=270'
+        req=request.Request(url,json.dumps(data).encode(),headers={'Authorization':'Bearer '+secret,'Content-Type':'application/json'})
+        with request.urlopen(req,timeout=310) as response:raw=json.load(response)
+        if not isinstance(raw,list) or any(not isinstance(r,dict) or 'tweet_id' not in r for r in raw):raise ValueError()
+        rows=x_posts(raw,users,start,end)
+        print('Apify profiles, returned, in window, active',len(users),len(raw),len(rows),len({r[1] for r in rows}),flush=True)
+        return rows
+    except Exception as exc:
+        print('Apify failed',type(exc).__name__,getattr(exc,'code',0),flush=True)
+        missing.extend('X @'+u for u in users)
+        return []
 
 def link(d):
     if d["name"].startswith("X:"):
@@ -158,8 +159,8 @@ def clean(s):
     s=re.sub(r'^[^\w«"№(]+','',s.strip())
     return re.sub(r'\s+',' ',s).strip().rstrip('/').strip()
 
-def fetch(end):
-    start=end-dt.timedelta(days=1)
+def fetch(end,hours=24):
+    start=end-dt.timedelta(hours=hours)
     missing=[]
     def download(pair):
         cat,name=pair
@@ -171,6 +172,7 @@ def fetch(end):
         x=pool.submit(collect_x,start,end,missing)
         found=[item for batch in pool.map(download,[(k,n) for k,v in groups.items() for n in v.split()]) for item in batch]
         found.extend(('X',r) for r in x.result())
+    print('Window',start.isoformat(),end.isoformat(),'Telegram',sum(cat!='X' for cat,_ in found),'unavailable',len(missing))
     records=[]
     for cat,(t,n,i,b,media) in found:
         body=clean(b)
@@ -384,7 +386,9 @@ def render(clusters,end,missing):
     missing=[x for x in missing if x not in unavailable]
     for cat in ORDER:
         if cat=='X' and unavailable:
-            cards.append((cat, '⚠️ RSS недоступен для аккаунтов: '+str(len(unavailable))+'. Данные за сутки неполные.'))
+            cards.append((cat, '⚠️ Apify недоступен для аккаунтов: '+str(len(unavailable))+'. Данные неполные.'))
+        elif cat=='X' and not by[cat]:
+            cards.append((cat,'За этот период в сводку не попали посты из X.'))
         for c in by[cat]:
             d=c[0]
             line='<b>'+html.escape(d['title'])+'</b>' if d['title'] else '↗ '+html.escape(topic(d))
@@ -416,7 +420,7 @@ def render(clusters,end,missing):
     assert all(fits(p) for p in pages)
     return pages
 
-def run():
+def run(native_preview=None):
     global deadline,ready
     now=dt.datetime.now(msk)
     target=now.replace(hour=8,minute=0,second=0,microsecond=0)
@@ -444,17 +448,31 @@ def run():
         demo=''.join(render([[dict(d,cat=k,emoji='📱')] for k in ORDER],end,[]))
         assert all(label in demo for label in SECTION.values()) and demo.count('📱')==5
         failure=render([],end,['X @OpenAI'])[0]
-        assert SECTION['X'] in failure and 'RSS недоступен' in failure and ' · 0</b>' not in failure
+        assert SECTION['X'] in failure and 'Apify недоступен' in failure and ' · 0</b>' not in failure
+        post=dict(tweet_id='123',author_username='TheAppleHub',text='🍎 Apple',tweet_url='https://x.com/theapplehub/status/123',created_at=(end-dt.timedelta(hours=1)).isoformat())
+        sample=[post,post,dict(post,is_reply=True),dict(post,created_at=end.isoformat()),dict(post,author_username='fake')]
+        assert len(x_posts(sample,['theapplehub'],end-dt.timedelta(hours=2),end))==1
+        for bad in sample[2:]:assert not x_posts([bad],['theapplehub'],end-dt.timedelta(hours=2),end)
         print('Regression checks passed')
         return
     if os.getenv('GITHUB_RUN_ATTEMPT','1')!='1':raise SystemExit('Refusing to resend on rerun')
     if not token or not chat.isdigit():raise SystemExit('Missing bot settings')
-    rows,missing=fetch(end)
+    if native_preview:
+        target=end=now.replace(second=0,microsecond=0)
+        deadline=time.time()+105*60
+        if not ready or os.getenv('BGE')!='yes':raise SystemExit('Missing model')
+    rows,missing=fetch(end,2 if native_preview else 24)
     clusters=group(rows)
-    summarize(clusters)
+    if native_preview:
+        import asyncio
+        clusters=asyncio.run(native_preview(clusters)) if clusters else []
+    else:summarize(clusters)
     clusters=[c for c in clusters if not c[0].get('drop')]
     extras(clusters)
     pages=render(clusters,end,missing)
+    if native_preview:
+        pages[0]=pages[0].replace('Horizon · ', 'Horizon B · 2 часа · ',1)
+    print('Sections', {cat:sum(c[0]['cat']==cat for c in clusters) for cat in ORDER})
     print('Records, cards, approved, messages:',len(rows),len(clusters),sum(bool(c[0].get('verified')) for c in clusters),len(pages),flush=True)
     time.sleep(max(0,target.timestamp()-time.time()-30))
     if api('getMe')['username'].lower()!='artemhorizonnewsbot':raise SystemExit('Unexpected bot')
