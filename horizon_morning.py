@@ -147,6 +147,12 @@ msk=dt.timezone(dt.timedelta(hours=3))
 ORDER=["Новости","Технологии","X","Инвестиции","Музыка"]
 names=dict(moscowmap="Москвач",terminal_kod_ru="Терминал",bbbreaking="Раньше всех",kod_ru="Код Дурова",rozetked="Rozetked",exploitex="Эксплойт",durov="Павел Дуров",weekendinvest="Weekend Invest",playspotify="Spotify Community",daispotify="Дай Spotify",denissexy="@denissexy")
 
+SECTION = dict(zip(ORDER, ['📰 Новости','💻 Технологии','𝕏 Посты из X','📈 Инвестиции','🎧 Музыка']))
+def leading_emoji(s):
+    symbol=r'(?:[\U0001F300-\U0001FAFF\u2600-\u27bf]|[\U0001F1E6-\U0001F1FF]{2})\ufe0f?[\U0001F3FB-\U0001F3FF]?'
+    m=re.match(symbol+'(?:\u200d'+symbol+')*',s.strip())
+    return m[0] if m else ''
+
 def clean(s):
     s=re.sub(r'https?://\S+|(?:^|\s)@\w+\s*$',' ',s)
     s=re.sub(r'^[^\w«"№(]+','',s.strip())
@@ -169,7 +175,7 @@ def fetch(end):
     for cat,(t,n,i,b,media) in found:
         body=clean(b)
         if not body or excluded(body) or promo(body) or re.search(r'(?i)#промо\b|#sponsored|разыгрываем|скидк\w* по моей ссылке',b):continue
-        records.append(dict(cat=cat,name=n,num=i,body=body,t=t))
+        records.append(dict(cat=cat,name=n,num=i,body=body,t=t,emoji=leading_emoji(b)))
     return sorted(records,key=lambda d:d["t"],reverse=True),sorted(missing)
 
 def call(route,timeout,**payload):
@@ -374,10 +380,16 @@ def render(clusters,end,missing):
     cards=[]
     def visible(s):return html.unescape(re.sub('<[^>]+>','',s))
     def fits(s):return len(visible(s).encode('utf-16-le'))<=7900 and len(re.findall('<[abi]>',s))+s.count('<a ')<=94
+    unavailable=[x for x in missing if x.startswith('X @')]
+    missing=[x for x in missing if x not in unavailable]
     for cat in ORDER:
+        if cat=='X' and unavailable:
+            cards.append((cat, '⚠️ RSS недоступен для аккаунтов: '+str(len(unavailable))+'. Данные за сутки неполные.'))
         for c in by[cat]:
             d=c[0]
             line='<b>'+html.escape(d['title'])+'</b>' if d['title'] else '↗ '+html.escape(topic(d))
+            if d.get('emoji') and not leading_emoji(d['title']):
+                line=d['emoji']+' '+line
             for i in range(0,len(c),30):
                 block=(line+'  ' if not i else '')+' · '.join(source(x) for x in c[i:i+30])
                 if not i:
@@ -392,7 +404,8 @@ def render(clusters,end,missing):
     pages=[header.replace('МСК','МСК   ·   ≈ 00 мин')]
     prev=None
     for cat,block in cards:
-        prefix='<b>'+('Посты из X' if cat=='X' else cat)+'</b>\n\n' if cat else ''
+        prefix='<b>'+SECTION[cat]+(' · '+str(len(by[cat])) if by[cat] else '')+'</b>\n\n' if cat else ''
+        if prev!=cat and prev and cat:prefix='────────────\n'+prefix
         page=pages[-1]+'\n\n'+(prefix if prev!=cat else '')+block
         if fits(page):pages[-1]=page
         else:pages.append(prefix+block)
@@ -426,6 +439,12 @@ def run():
         sample=[[dict(d,num=str(i),detail='RAW POST')] for i in range(1,151)]
         pages=render(sample,end,[])
         assert len(pages)<=4 and ''.join(pages).count('href=')==150 and 'RAW POST' not in ''.join(pages)
+        assert leading_emoji('✈️ Рейсы')=='✈️'
+        assert leading_emoji('👩🏽‍💻 Проект')=='👩🏽‍💻'
+        demo=''.join(render([[dict(d,cat=k,emoji='📱')] for k in ORDER],end,[]))
+        assert all(label in demo for label in SECTION.values()) and demo.count('📱')==5
+        failure=render([],end,['X @OpenAI'])[0]
+        assert SECTION['X'] in failure and 'RSS недоступен' in failure and ' · 0</b>' not in failure
         print('Regression checks passed')
         return
     if os.getenv('GITHUB_RUN_ATTEMPT','1')!='1':raise SystemExit('Refusing to resend on rerun')
