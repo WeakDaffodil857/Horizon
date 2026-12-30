@@ -1,25 +1,32 @@
 name: Telegram daily
 on:
   schedule:
-    # Begin preparation at 06:17 Moscow time. Delivery waits until 08:00.
-    - cron: '17 3 * * *'
+    # Begin preparation at 03:17 Moscow time. Delivery waits until 08:00.
+    - cron: '17 0 * * *'
   push:
     branches: [main]
-    paths: ['.github/workflows/telegram-daily.yml', 'horizon_morning.py']
+    paths: ['.github/workflows/telegram-daily.yml', 'horizon_morning.py', 'native_b.py']
   workflow_dispatch:
 permissions:
   contents: read
-concurrency: telegram-daily
+concurrency: telegram-daily-${{ github.event_name }}
 jobs:
   digest:
     if: github.repository == 'WeakDaffodil857/Horizon' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: python3 -m pip install --disable-pip-version-check beautifulsoup4==4.13.4 soupsieve==2.7 typing_extensions==4.14.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+      - name: Validate B without delivery credentials
+        run: |
+          uv sync --locked
+          EVENT=test TOKEN='' CHAT='' .venv/bin/python -u native_b.py
       - uses: actions/cache/restore@v4
         if: github.event_name == 'schedule'
         continue-on-error: true
@@ -41,14 +48,15 @@ jobs:
               echo "::warning::Could not load $m"
             fi
           done
-      - name: Check safeguards or send scheduled briefing
+      - name: Send the scheduled native B digest
+        if: github.event_name == 'schedule' && github.run_attempt == 1
         env:
           APIFY_TOKEN: ${{ github.event_name == 'schedule' && secrets.APIFY_TOKEN || '' }}
           PROFILE: ${{ github.event_name == 'schedule' && secrets.HORIZON_PROFILE || '' }}
           TOKEN: ${{ github.event_name == 'schedule' && secrets.TELEGRAM_BOT_TOKEN || '' }}
           CHAT: ${{ github.event_name == 'schedule' && secrets.TELEGRAM_CHAT_ID || '' }}
           EVENT: ${{ github.event_name }}
-        run: python3 -u horizon_morning.py
+        run: .venv/bin/python -u native_b.py
       - uses: actions/cache/save@v4
         if: always() && github.event_name == 'schedule' && hashFiles('.digest-state/terms') != ''
         with:
