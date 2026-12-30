@@ -1,13 +1,12 @@
 name: Horizon CPU comparison
 on:
   push:
-    branches: [codex/horizon-cpu-eval]
-    paths: ['.github/workflows/horizon-cpu-eval.yml']
+    branches: ['codex/horizon-cpu-eval']
   workflow_dispatch:
 permissions: {}
 jobs:
   compare:
-    if: github.repository == 'WeakDaffodil857/Horizon'
+    if: github.repository == 'WeakDaffodil857/Horizon' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
