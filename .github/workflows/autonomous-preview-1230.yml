@@ -1,0 +1,58 @@
+name: Horizon autonomous delivery test
+on:
+  push:
+    branches: ['codex/autonomous-preview-1230']
+    paths: ['.github/workflows/autonomous-preview-1230.yml']
+permissions:
+  contents: read
+concurrency: telegram-daily
+jobs:
+  preview:
+    if: github.repository == 'WeakDaffodil857/Horizon' && github.run_number == 1 && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 135
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 10ace16e8dee848c9439260af80835d952068410
+          persist-credentials: false
+      - name: Use a rolling 24-hour window and deliver when ready
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('horizon_morning.py')
+          s=p.read_text()
+          a=s.index('    target=now.replace(')
+          b=s.index('    ready=os.getenv',a)
+          s=s[:a]+"    target=end=now.replace(second=0,microsecond=0)\n    deadline=time.time()+97*60\n"+s[b:]
+          s=s.replace('<b>Horizon · ', '<b>Horizon · Тест · ')
+          p.write_text(s)
+          PY
+          EVENT=test TOKEN='' CHAT='' python3 horizon_morning.py
+      - run: python3 -m pip install --disable-pip-version-check beautifulsoup4==4.13.4 soupsieve==2.7 typing_extensions==4.14.0
+      - uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: .digest-state/terms
+          key: glossary-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: glossary-v1-
+      - name: Start BGE-M3 and Gemma 4 on the GitHub runner
+        continue-on-error: true
+        timeout-minutes: 14
+        run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in bge-m3 gemma4:12b; do
+            if docker exec llm ollama pull "$m" >/tmp/model 2>&1; then
+              if [ "$m" = bge-m3 ]; then echo BGE=yes >> "$GITHUB_ENV"; else echo GEMMA=yes >> "$GITHUB_ENV"; fi
+            else
+              echo "::warning::Could not load $m"
+            fi
+          done
+      - name: Collect, verify and send directly to the configured private chat
+        env:
+          PROFILE: ${{ secrets.HORIZON_PROFILE || '' }}
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || '' }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID || '' }}
+          EVENT: schedule
+        run: python3 -u horizon_morning.py
