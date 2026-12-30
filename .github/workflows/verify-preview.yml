@@ -1,0 +1,55 @@
+name: Horizon verify preview
+on:
+  push:
+    branches: [codex/verified-preview]
+    paths: ['.github/workflows/verify-preview.yml']
+permissions:
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Validate recipient without sending
+        continue-on-error: true
+        env:
+          T: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          C: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python3 - <<'PY'
+          import json,os,urllib.request as u,time
+          for method in ['getMe','getChat']:
+              for i in range(4):
+                  try:
+                      req=u.Request('https://api.telegram.org/bot'+os.environ['T'].strip()+'/'+method,json.dumps(dict(chat_id=os.environ['C'].strip())).encode(),{'Content-Type':'application/json'})
+                      with u.urlopen(req,timeout=18) as res:r=json.load(res)['result']
+                      print(method, r.get('username','').lower()=='artemhorizonnewsbot' if method=='getMe' else r['type']=='private')
+                      break
+                  except Exception as e:print(type(e).__name__,getattr(e,'code',''));time.sleep(2)
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: sample
+          github-token: ${{ github.token }}
+          run-id: 52751999865
+      - run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in bge-m3 gemma4:12b; do docker exec llm ollama pull "$m" >/tmp/pull 2>&1 || exit 1; done
+          python3 -u - <<'PY'
+          import json,hashlib,urllib.request as u
+          raw=open('sample.json','rb').read()
+          assert hashlib.sha256(raw).hexdigest()=='0991d76fb7b86253f5772b7ae4eda871f616497cb2a9bbd5bf7305e1aa48da5c'
+          rows=json.loads(raw)
+          def call(route,**kw):
+              req=u.Request('http://127.0.0.1:11434/api/'+route,json.dumps(kw).encode(),{'Content-Type':'application/json'})
+              with u.urlopen(req,timeout=600) as f:return json.load(f)
+          vec=call('embed',model='bge-m3',input=[v for _,v in rows],keep_alive=0)['embeddings']
+          print('PAIRS',[(i,j) for i,x in enumerate(vec) for j in range(i) if sum(a*b for a,b in zip(x,vec[j]))>=.82])
+          ids=[98,134,11,125,51,54,130,25,131,37,69,111,12,139]
+          texts='\n'.join(f'[{i}] '+rows[i][1] for i in ids)
+          keys=list(map(str,ids))+['term','english']
+          schema=dict(type='object',properties={k:dict(type='string',maxLength=175) for k in keys},required=keys,additionalProperties=False)
+          prompt=texts+'\nПерескажи на русском каждую новость одним предложением. Сохрани слова скрытый, тестирует, может, около, слухи, по данным, где они есть. Не выдавай найденный в коде элемент за релиз. Не додумывай конец. Для term объясни офлайн-режим. В english переведи hidden и дай простой пример. Только JSON.'
+          print('CHECK',json.dumps(call('chat',model='gemma4:12b',stream=False,think=False,format=schema,messages=[dict(role='user',content=prompt)],options=dict(num_thread=4,num_ctx=6144,num_predict=1500,temperature=0,seed=42))['message']['content'],ensure_ascii=False))
+          PY
