@@ -1,0 +1,63 @@
+name: Horizon X correction
+on:
+  push:
+    branches: ['codex/x-correction']
+    paths: ['.github/workflows/x-correction.yml']
+permissions:
+  contents: read
+concurrency: telegram-daily
+jobs:
+  preview:
+    if: github.repository == 'WeakDaffodil857/Horizon' && github.run_number == 1 && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 135
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1d77bb45faa9aa3befa7daf6434c8f2acdd11d93
+          persist-credentials: false
+      - name: Start Gemma 4 on the GitHub runner
+        continue-on-error: true
+        timeout-minutes: 14
+        run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in gemma4:12b; do
+            if docker exec llm ollama pull "$m" >/tmp/model 2>&1; then
+              if [ "$m" = bge-m3 ]; then echo BGE=yes >> "$GITHUB_ENV"; else echo GEMMA=yes >> "$GITHUB_ENV"; fi
+            else
+              echo "::warning::Could not load $m"
+            fi
+          done
+      - name: Collect, verify and send directly to the configured private chat
+        env:
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || '' }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID || '' }}
+          EVENT: schedule
+        run: |
+          python3 -u - <<'PY'
+          import horizon_morning as h
+          import os,json,time
+          assert os.environ['GITHUB_RUN_ATTEMPT']=='1' and os.environ['GEMMA']=='yes'
+          h.deadline=time.time()+1800
+          h.ready=True
+          with open('data/x-sources.json') as f:users=json.load(f)['sources']['twitter']['users']
+          end=h.dt.datetime.fromisoformat('2026-12-30T22:04:00+03:00')
+          req=h.request.Request('https://api.apify.com/v2/acts/coregent~x-tweet-scraper/runs/last/dataset/items?status=SUCCEEDED',headers={'Authorization':'Bearer '+os.environ['APIFY_TOKEN'].strip()})
+          with h.request.urlopen(req,timeout=60) as response:raw=json.load(response)
+          rows=h.x_posts(raw,users,end-h.dt.timedelta(hours=2),end)
+          assert len(raw)==2 and len(rows)==1
+          t,n,i,b,_=rows[0]
+          d=dict(t=t,name=n,num=i,body=h.clean(b),cat='X',emoji=h.leading_emoji(b),title='')
+          assert d['body'] and not h.promo(b) and not h.excluded(b)
+          h.repair_x([[d]])
+          assert d.get('verified')
+          page='<b>𝕏 Дополнение к сводке за 20:04–22:04 МСК</b>\n\n'+h.html.escape((d['emoji']+' '+d['title']).strip())+'\n\n'+h.source(d)
+          assert h.api('getMe')['username'].lower()=='artemhorizonnewsbot'
+          info=h.api('getChat',chat_id=int(h.chat))
+          assert info['type']=='private' and str(info['id'])==h.chat
+          sent=h.api('sendMessage',chat_id=int(h.chat),text=page,parse_mode='HTML',disable_notification=True,link_preview_options={'is_disabled':True})
+          assert sent['message_id'] and str(sent['chat']['id'])==h.chat
+          print('Confirmed X correction')
+          PY
