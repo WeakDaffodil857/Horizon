@@ -1,0 +1,24 @@
+name: Check X feeds
+on:
+  push:
+    paths: ['.github/workflows/check-rss.yml']
+permissions: {contents: read}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          EVENT=test TOKEN='' CHAT='' python3 - <<'PY'
+          import horizon_morning as h
+          for host in ['nitter.perennialte.ch','nitter.net','nitter.poast.org','nitter.privacyredirect.com','nitter.tiekoetter.com','nitter.space','nitter.catsarch.com','nitter.priv.au','nitter.digi-net.ru']:
+              try:
+                  with h.request.urlopen('https://'+host+'/OpenAI/rss',timeout=6) as f:
+                      raw=f.read(1000001)
+                      print(host,f.status,len(raw),f.headers.get('Content-Type'))
+                      end=h.dt.datetime.now(h.msk)
+                      print(host,'posts',len(h.parse_feed(raw,'OpenAI',end-h.dt.timedelta(days=365),end)))
+              except Exception as e:print(host,type(e).__name__,getattr(e,'code',''))
+          PY
