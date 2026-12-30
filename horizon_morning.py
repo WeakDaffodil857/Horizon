@@ -398,6 +398,38 @@ def source(d):
     label='X · @'+n[2:] if n.startswith('X:') else names.get(n,'@'+n)
     return '<a href="'+link(d)+'">'+html.escape(label)+'</a>'
 
+def reading_budget(cards):
+    # Reserve space for section headers, page breaks and the reading estimate.
+    def cost(s):return len(html.unescape(re.sub('<[^>]+>','',s)).split())
+    if sum(cost(s) for _,s in cards)<=1500:return cards,0
+    selected=set()
+    queues=defaultdict(list)
+    for i,(cat,s) in enumerate(cards):
+        if not cat or '<i>' in s or '⚠️' in s:selected.add(i)
+        else:queues[cat].append(i)
+    left=1430-sum(cost(cards[i][1]) for i in selected)
+    for pos in range(max(map(len,queues.values()),default=0)):
+        for q in queues.values():
+            if pos<len(q):
+                i=q[pos]
+                size=cost(cards[i][1])
+                if size<=left:
+                    selected.add(i)
+                    left-=size
+    out=[]
+    for cat in dict.fromkeys(k for k,_ in cards):
+        extra=[]
+        for i,(k,s) in enumerate(cards):
+            if k!=cat:continue
+            if i in selected:out.append((cat,s))
+            else:extra.append(s)
+        while extra:
+            chunk=[extra.pop(0)]
+            while extra and len(chunk)<18 and len(('\n\n'.join(chunk)+extra[0]).encode('utf-16-le'))<5700:
+                chunk.append(extra.pop(0))
+            out.append((cat,'<blockquote expandable>'+'\n\n'.join(chunk)+'</blockquote>'))
+    return out,len(cards)-len(selected)
+
 def render(clusters,end,missing):
     by=defaultdict(list)
     for c in clusters:
@@ -429,9 +461,11 @@ def render(clusters,end,missing):
                 cards.append((cat,block))
     if missing:cards.append(('', 'Не удалось проверить: '+html.escape(', '.join(missing))))
     if not cards:cards.append(('', 'Нет доступных новостей за период.'))
+    cards,overflow=reading_budget(cards)
     fallback=sum(not c[0]['title'] for c in clusters)
     header=end.strftime('<b>Horizon · %d.%m</b>   ·   до %H:%M МСК')
     if fallback:header+=f'\n↗ Только ссылки без подтверждённой выжимки — {fallback}'
+    if overflow:header+=f'\nДополнительно в свёрнутых блоках — {overflow} · время без них'
     pages=[header.replace('МСК','МСК   ·   ≈ 00 мин')]
     prev=None
     for cat,block in cards:
@@ -441,17 +475,17 @@ def render(clusters,end,missing):
         if fits(page):pages[-1]=page
         else:pages.append(prefix+block)
         prev=cat
-    words=sum(len(visible(p).split()) for p in pages)
+    words=sum(len(visible(re.sub(r'<blockquote expandable>.*?</blockquote>','',p,flags=re.S)).split()) for p in pages)
     pages[0]=pages[0].replace('≈ 00 мин',f'≈ {max(1,math.ceil(words/165))} мин',1)
     print('Reading words',words,'links only',fallback,flush=True)
     assert all(fits(p) for p in pages)
     return pages
 
-def run(native_preview=None):
+def run(native_preview=None, daily=None):
     global deadline,ready
     now=dt.datetime.now(msk)
     target=now.replace(hour=8,minute=0,second=0,microsecond=0)
-    end=target-dt.timedelta(minutes=105)
+    end=target-dt.timedelta(minutes=285 if daily else 105)
     deadline=max(target.timestamp()-90,time.time()+900)
     ready=os.getenv('GEMMA')=='yes'
     if test:
@@ -480,6 +514,10 @@ def run(native_preview=None):
         sample=[post,post,dict(post,is_reply=True),dict(post,created_at=end.isoformat()),dict(post,author_username='fake')]
         assert len(x_posts(sample,['theapplehub'],end-dt.timedelta(hours=2),end))==1
         for bad in sample[2:]:assert not x_posts([bad],['theapplehub'],end-dt.timedelta(hours=2),end)
+        bulky=[[dict(d,num=str(i),title='Новость о разработке приложений и новых возможностях для пользователей мобильных устройств',cat=ORDER[i%5])] for i in range(200)]
+        report=''.join(render(bulky,end,[]))
+        assert report.count('href=')==200 and '<blockquote expandable>' in report
+        assert int(re.search(r'≈ (\d+) мин',report)[1])<=10
         print('Regression checks passed')
         return
     if os.getenv('GITHUB_RUN_ATTEMPT','1')!='1':raise SystemExit('Refusing to resend on rerun')
@@ -493,6 +531,8 @@ def run(native_preview=None):
     if native_preview:
         import asyncio
         clusters=asyncio.run(native_preview(clusters)) if clusters else []
+    elif daily:
+        clusters=daily(clusters)
     else:summarize(clusters)
     repair_x(clusters)
     clusters=[c for c in clusters if not c[0].get('drop')]
