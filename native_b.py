@@ -113,6 +113,14 @@ if __name__=='__main__':
                  body='Компания представила приложение для редактирования текста',t=dt.datetime.now(h.msk))] for i,cat in enumerate(h.ORDER)]
         result=daily(sample)
         assert len(result)==5 and all(c[0].get('verified') for c in result)
+        # Replay the delayed launches with the measured time consumed by collection.
+        for count,hour,minute in [(120,9,38),(89,10,6),(72,9,37)]:
+            now=dt.datetime.now(h.msk).replace(hour=hour,minute=minute)
+            h.deadline=time.time()+(h.processing_deadline(now)-now.timestamp())-16*60
+            replay=[[dict(sample[i%5][0],num=str(i+1),verified=False)] for i in range(count)]
+            cards,missed=h.checked_cards(daily(replay))
+            assert len(cards)==count and not missed
+            print('Delayed start simulation passed',count)
         # Shared names alone are not sufficient. A fourth, independent event stays separate.
         h.gem=lambda task,data,keys,limit:{k:('KEEP' if 'редактор' in str(data[k]) else 'SAME') for k in keys}
         stories=[dict(sample[1][0],cat='Новости' if not i else 'Технологии',num=str(i+1),body='Acme Example '+detail)
