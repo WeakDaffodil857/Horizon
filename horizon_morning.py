@@ -364,10 +364,10 @@ def summarize(clusters):
         print('Pass',int(retry)+1,'verified',sum(bool(d.get('verified')) for d in docs.values()),dict(stats),flush=True)
         stats.clear()
 
-def repair_x(clusters):
+def repair_summaries(clusters):
     if not ready:return
-    pending=[c[0] for c in clusters if c[0]['cat']=='X' and not c[0].get('drop') and not c[0].get('verified')]
-    for mode in ('Переведи на русский простыми словами, без вводных фраз. До 30 слов.', 'Кратко передай по-русски основную мысль автора, включая оговорки. До 20 слов.'):
+    pending=[c[0] for c in clusters if not c[0].get('drop') and not c[0].get('verified')]
+    for mode in ('Перескажи простыми словами на русском, без вводных фраз. До 30 слов.', 'Кратко передай по-русски основную мысль автора, включая оговорки. До 20 слов.'):
         for offset in range(0,len(pending),4):
             if time.time()>deadline-100:return
             batch=pending[offset:offset+4]
@@ -386,8 +386,8 @@ def repair_x(clusters):
                 for k,(_,s) in pairs.items():
                     if votes.get(k)=='OK':batch[int(k)].update(title=s,verified=True)
                     elif votes.get(k) in ('AD','OMIT'):batch[int(k)]['drop']=True
-            except Exception as exc:print('X translation error',type(exc).__name__)
-    if pending:print('X retries, verified',len(pending),sum(bool(d.get('verified')) for d in pending))
+            except Exception as exc:print('Summary retry error',type(exc).__name__)
+    if pending:print('Summary retries, verified',len(pending),sum(bool(d.get('verified')) for d in pending))
 
 def extras(clusters):
     profile=os.getenv('PROFILE','').strip()[:3000]
@@ -451,7 +451,7 @@ def reading_budget(cards):
             out.append((cat,'<blockquote expandable>'+'\n\n'.join(chunk)+'</blockquote>'))
     return out,len(cards)-len(selected)
 
-def render(clusters,end,missing):
+def render(clusters,end,missing,omitted=0):
     by=defaultdict(list)
     for c in clusters:
         if c[0].get('drop'):continue
@@ -485,6 +485,7 @@ def render(clusters,end,missing):
     cards,overflow=reading_budget(cards)
     fallback=sum(not c[0]['title'] for c in clusters)
     header=end.strftime('<b>Horizon · %d.%m</b>   ·   до %H:%M МСК')
+    if omitted:header+=f'\nНе прошли проверку и пропущены — {omitted}'
     if fallback:header+=f'\n↗ Только ссылки без подтверждённой выжимки — {fallback}'
     if overflow:header+=f'\nДополнительно в свёрнутых блоках — {overflow} · время без них'
     pages=[header.replace('МСК','МСК   ·   ≈ 00 мин')]
@@ -502,12 +503,22 @@ def render(clusters,end,missing):
     assert all(fits(p) for p in pages)
     return pages
 
+def processing_deadline(now):
+    # A queue delay must never consume the generation budget.
+    return now.timestamp()+295*60
+
+def checked_cards(groups):
+    approved=[c for c in groups if c[0].get('verified') and c[0].get('title','').strip()]
+    if not approved:
+        raise SystemExit('No verified summaries. Delivery blocked.')
+    return approved,len(groups)-len(approved)
+
 def run(native_preview=None, daily=None):
     global deadline,ready
     now=dt.datetime.now(msk)
     target=now.replace(hour=8,minute=0,second=0,microsecond=0)
     end=target-dt.timedelta(minutes=285 if daily else 105)
-    deadline=max(target.timestamp()-90,time.time()+900)
+    deadline=processing_deadline(now)
     ready=os.getenv('GEMMA')=='yes'
     if test:
         assert not valid('В приложении нашли скрытый переключатель Android','Google выпустил режим Android')
@@ -539,6 +550,14 @@ def run(native_preview=None, daily=None):
         report=''.join(render(bulky,end,[]))
         assert report.count('href=')==200 and '<blockquote expandable>' in report
         assert int(re.search(r'≈ (\d+) мин',report)[1])<=10
+        for hour,minute in [(3,17),(9,38),(10,6),(9,37)]:
+            launch=now.replace(hour=hour,minute=minute)
+            assert processing_deadline(launch)-launch.timestamp()-16*60>4*3600
+        try:checked_cards([[dict(d,title='')]]*89)
+        except SystemExit:pass
+        else:raise AssertionError('Empty digest was allowed')
+        approved,omitted=checked_cards([[dict(d,verified=True)],[dict(d,title='',num='456')]])
+        assert omitted==1 and len(approved)==1 and '/456' not in ''.join(render(approved,end,[],omitted))
         print('Regression checks passed')
         return
     if os.getenv('GITHUB_RUN_ATTEMPT','1')!='1':raise SystemExit('Refusing to resend on rerun')
@@ -555,10 +574,12 @@ def run(native_preview=None, daily=None):
     elif daily:
         clusters=daily(clusters)
     else:summarize(clusters)
-    repair_x(clusters)
+    repair_summaries(clusters)
     clusters=[c for c in clusters if not c[0].get('drop')]
+    clusters,omitted=checked_cards(clusters)
+    print('Excluded unverified',omitted,flush=True)
     extras(clusters)
-    pages=render(clusters,end,missing)
+    pages=render(clusters,end,missing,omitted)
     if native_preview:
         pages[0]=pages[0].replace('Horizon · ', 'Horizon B · 2 часа · ',1)
     print('Sections', {cat:sum(c[0]['cat']==cat for c in clusters) for cat in ORDER})
