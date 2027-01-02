@@ -1,8 +1,8 @@
 name: Telegram daily
 on:
   schedule:
-    # Begin preparation at 03:17 Moscow time. Delivery waits until 08:00.
-    - cron: '17 0 * * *'
+    # Queue the evening before to absorb multi-hour GitHub scheduling delays.
+    - cron: '47 18 * * *'
   push:
     branches: [main]
     paths: ['.github/workflows/telegram-daily.yml', 'horizon_morning.py', 'native_b.py']
@@ -11,10 +11,27 @@ permissions:
   contents: read
 concurrency: telegram-daily-${{ github.event_name }}
 jobs:
+  window:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    permissions: {}
+    steps:
+      - name: Wait for the 03:15 Moscow collection cutoff without credentials
+        if: github.event_name == 'schedule' && github.run_attempt == 1
+        run: |
+          python3 -u - <<'PY'
+          import datetime as dt, time
+          now=dt.datetime.now(dt.timezone(dt.timedelta(hours=3)))
+          cutoff=now.replace(hour=3,minute=15,second=0,microsecond=0)
+          if now.hour>=21:cutoff+=dt.timedelta(days=1)
+          print('Collection cutoff',cutoff)
+          time.sleep(max(0,(cutoff-now).total_seconds()))
+          PY
   digest:
+    needs: window
     if: github.repository == 'WeakDaffodil857/Horizon' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
         with:
