@@ -1,0 +1,477 @@
+name: Recover three morning editions
+on:
+  push:
+    branches: ['codex/three-day-recovery']
+    paths: ['.github/workflows/three-editions.yml']
+permissions:
+  contents: read
+env:
+  EVENT: test
+  TOKEN: ''
+  CHAT: ''
+jobs:
+  collect:
+    if: github.run_number == 1 && github.run_attempt == 1
+    outputs:
+      p0: ${{ steps.collect.outputs.p0 }}
+      p1: ${{ steps.collect.outputs.p1 }}
+      p2: ${{ steps.collect.outputs.p2 }}
+      p3: ${{ steps.collect.outputs.p3 }}
+      p4: ${{ steps.collect.outputs.p4 }}
+      p5: ${{ steps.collect.outputs.p5 }}
+      p6: ${{ steps.collect.outputs.p6 }}
+      p7: ${{ steps.collect.outputs.p7 }}
+      p8: ${{ steps.collect.outputs.p8 }}
+      p9: ${{ steps.collect.outputs.p9 }}
+      p10: ${{ steps.collect.outputs.p10 }}
+      p11: ${{ steps.collect.outputs.p11 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 175
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Start BGE-M3 and Gemma 4 on the GitHub runner
+        timeout-minutes: 14
+        run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in bge-m3 gemma4:12b; do
+            if docker exec llm ollama pull "$m" >/tmp/model 2>&1; then
+              if [ "$m" = bge-m3 ]; then echo BGE=yes >> "$GITHUB_ENV"; else echo GEMMA=yes >> "$GITHUB_ENV"; fi
+            else
+              echo "::warning::Could not load $m"
+            fi
+          done
+      - id: collect
+        env:
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+        run: |
+          sed -i 's/maxResultsPerInput=6/maxResultsPerInput=30/' horizon_morning.py
+          .venv/bin/python -u recovery3.py collect
+  batch0:
+    needs: collect
+    outputs:
+      result: ${{ steps.analyze.outputs.result }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 175
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Start BGE-M3 and Gemma 4 on the GitHub runner
+        timeout-minutes: 14
+        run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in gemma4:12b; do
+            if docker exec llm ollama pull "$m" >/tmp/model 2>&1; then
+              if [ "$m" = bge-m3 ]; then echo BGE=yes >> "$GITHUB_ENV"; else echo GEMMA=yes >> "$GITHUB_ENV"; fi
+            else
+              echo "::warning::Could not load $m"
+            fi
+          done
+      - id: analyze
+        env:
+          PART: ${{ needs.collect.outputs.p0 }}
+        run: .venv/bin/python -u recovery3.py summarize
+  batch1:
+    needs: collect
+    outputs:
+      result: ${{ steps.analyze.outputs.result }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 175
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Start BGE-M3 and Gemma 4 on the GitHub runner
+        timeout-minutes: 14
+        run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in gemma4:12b; do
+            if docker exec llm ollama pull "$m" >/tmp/model 2>&1; then
+              if [ "$m" = bge-m3 ]; then echo BGE=yes >> "$GITHUB_ENV"; else echo GEMMA=yes >> "$GITHUB_ENV"; fi
+            else
+              echo "::warning::Could not load $m"
+            fi
+          done
+      - id: analyze
+        env:
+          PART: ${{ needs.collect.outputs.p1 }}
+        run: .venv/bin/python -u recovery3.py summarize
+  batch2:
+    needs: collect
+    outputs:
+      result: ${{ steps.analyze.outputs.result }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 175
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Start BGE-M3 and Gemma 4 on the GitHub runner
+        timeout-minutes: 14
+        run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in gemma4:12b; do
+            if docker exec llm ollama pull "$m" >/tmp/model 2>&1; then
+              if [ "$m" = bge-m3 ]; then echo BGE=yes >> "$GITHUB_ENV"; else echo GEMMA=yes >> "$GITHUB_ENV"; fi
+            else
+              echo "::warning::Could not load $m"
+            fi
+          done
+      - id: analyze
+        env:
+          PART: ${{ needs.collect.outputs.p2 }}
+        run: .venv/bin/python -u recovery3.py summarize
+  batch3:
+    needs: collect
+    outputs:
+      result: ${{ steps.analyze.outputs.result }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 175
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Start BGE-M3 and Gemma 4 on the GitHub runner
+        timeout-minutes: 14
+        run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in gemma4:12b; do
+            if docker exec llm ollama pull "$m" >/tmp/model 2>&1; then
+              if [ "$m" = bge-m3 ]; then echo BGE=yes >> "$GITHUB_ENV"; else echo GEMMA=yes >> "$GITHUB_ENV"; fi
+            else
+              echo "::warning::Could not load $m"
+            fi
+          done
+      - id: analyze
+        env:
+          PART: ${{ needs.collect.outputs.p3 }}
+        run: .venv/bin/python -u recovery3.py summarize
+  batch4:
+    needs: collect
+    outputs:
+      result: ${{ steps.analyze.outputs.result }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 175
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Start BGE-M3 and Gemma 4 on the GitHub runner
+        timeout-minutes: 14
+        run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in gemma4:12b; do
+            if docker exec llm ollama pull "$m" >/tmp/model 2>&1; then
+              if [ "$m" = bge-m3 ]; then echo BGE=yes >> "$GITHUB_ENV"; else echo GEMMA=yes >> "$GITHUB_ENV"; fi
+            else
+              echo "::warning::Could not load $m"
+            fi
+          done
+      - id: analyze
+        env:
+          PART: ${{ needs.collect.outputs.p4 }}
+        run: .venv/bin/python -u recovery3.py summarize
+  batch5:
+    needs: collect
+    outputs:
+      result: ${{ steps.analyze.outputs.result }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 175
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Start BGE-M3 and Gemma 4 on the GitHub runner
+        timeout-minutes: 14
+        run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in gemma4:12b; do
+            if docker exec llm ollama pull "$m" >/tmp/model 2>&1; then
+              if [ "$m" = bge-m3 ]; then echo BGE=yes >> "$GITHUB_ENV"; else echo GEMMA=yes >> "$GITHUB_ENV"; fi
+            else
+              echo "::warning::Could not load $m"
+            fi
+          done
+      - id: analyze
+        env:
+          PART: ${{ needs.collect.outputs.p5 }}
+        run: .venv/bin/python -u recovery3.py summarize
+  batch6:
+    needs: collect
+    outputs:
+      result: ${{ steps.analyze.outputs.result }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 175
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Start BGE-M3 and Gemma 4 on the GitHub runner
+        timeout-minutes: 14
+        run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in gemma4:12b; do
+            if docker exec llm ollama pull "$m" >/tmp/model 2>&1; then
+              if [ "$m" = bge-m3 ]; then echo BGE=yes >> "$GITHUB_ENV"; else echo GEMMA=yes >> "$GITHUB_ENV"; fi
+            else
+              echo "::warning::Could not load $m"
+            fi
+          done
+      - id: analyze
+        env:
+          PART: ${{ needs.collect.outputs.p6 }}
+        run: .venv/bin/python -u recovery3.py summarize
+  batch7:
+    needs: collect
+    outputs:
+      result: ${{ steps.analyze.outputs.result }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 175
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Start BGE-M3 and Gemma 4 on the GitHub runner
+        timeout-minutes: 14
+        run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in gemma4:12b; do
+            if docker exec llm ollama pull "$m" >/tmp/model 2>&1; then
+              if [ "$m" = bge-m3 ]; then echo BGE=yes >> "$GITHUB_ENV"; else echo GEMMA=yes >> "$GITHUB_ENV"; fi
+            else
+              echo "::warning::Could not load $m"
+            fi
+          done
+      - id: analyze
+        env:
+          PART: ${{ needs.collect.outputs.p7 }}
+        run: .venv/bin/python -u recovery3.py summarize
+  batch8:
+    needs: collect
+    outputs:
+      result: ${{ steps.analyze.outputs.result }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 175
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Start BGE-M3 and Gemma 4 on the GitHub runner
+        timeout-minutes: 14
+        run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in gemma4:12b; do
+            if docker exec llm ollama pull "$m" >/tmp/model 2>&1; then
+              if [ "$m" = bge-m3 ]; then echo BGE=yes >> "$GITHUB_ENV"; else echo GEMMA=yes >> "$GITHUB_ENV"; fi
+            else
+              echo "::warning::Could not load $m"
+            fi
+          done
+      - id: analyze
+        env:
+          PART: ${{ needs.collect.outputs.p8 }}
+        run: .venv/bin/python -u recovery3.py summarize
+  batch9:
+    needs: collect
+    outputs:
+      result: ${{ steps.analyze.outputs.result }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 175
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Start BGE-M3 and Gemma 4 on the GitHub runner
+        timeout-minutes: 14
+        run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in gemma4:12b; do
+            if docker exec llm ollama pull "$m" >/tmp/model 2>&1; then
+              if [ "$m" = bge-m3 ]; then echo BGE=yes >> "$GITHUB_ENV"; else echo GEMMA=yes >> "$GITHUB_ENV"; fi
+            else
+              echo "::warning::Could not load $m"
+            fi
+          done
+      - id: analyze
+        env:
+          PART: ${{ needs.collect.outputs.p9 }}
+        run: .venv/bin/python -u recovery3.py summarize
+  batch10:
+    needs: collect
+    outputs:
+      result: ${{ steps.analyze.outputs.result }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 175
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Start BGE-M3 and Gemma 4 on the GitHub runner
+        timeout-minutes: 14
+        run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in gemma4:12b; do
+            if docker exec llm ollama pull "$m" >/tmp/model 2>&1; then
+              if [ "$m" = bge-m3 ]; then echo BGE=yes >> "$GITHUB_ENV"; else echo GEMMA=yes >> "$GITHUB_ENV"; fi
+            else
+              echo "::warning::Could not load $m"
+            fi
+          done
+      - id: analyze
+        env:
+          PART: ${{ needs.collect.outputs.p10 }}
+        run: .venv/bin/python -u recovery3.py summarize
+  batch11:
+    needs: collect
+    outputs:
+      result: ${{ steps.analyze.outputs.result }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 175
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Start BGE-M3 and Gemma 4 on the GitHub runner
+        timeout-minutes: 14
+        run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in gemma4:12b; do
+            if docker exec llm ollama pull "$m" >/tmp/model 2>&1; then
+              if [ "$m" = bge-m3 ]; then echo BGE=yes >> "$GITHUB_ENV"; else echo GEMMA=yes >> "$GITHUB_ENV"; fi
+            else
+              echo "::warning::Could not load $m"
+            fi
+          done
+      - id: analyze
+        env:
+          PART: ${{ needs.collect.outputs.p11 }}
+        run: .venv/bin/python -u recovery3.py summarize
+  deliver:
+    needs: [batch0, batch1, batch2, batch3, batch4, batch5, batch6, batch7, batch8, batch9, batch10, batch11]
+    runs-on: ubuntu-latest
+    timeout-minutes: 175
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Start BGE-M3 and Gemma 4 on the GitHub runner
+        timeout-minutes: 14
+        run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in gemma4:12b; do
+            if docker exec llm ollama pull "$m" >/tmp/model 2>&1; then
+              if [ "$m" = bge-m3 ]; then echo BGE=yes >> "$GITHUB_ENV"; else echo GEMMA=yes >> "$GITHUB_ENV"; fi
+            else
+              echo "::warning::Could not load $m"
+            fi
+          done
+      - uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: .digest-state/terms
+          key: glossary-v1-${{ github.run_id }}
+          restore-keys: glossary-v1-
+      - name: Send the verified recovery edition once
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PROFILE: ${{ secrets.HORIZON_PROFILE }}
+          P0: ${{ needs.batch0.outputs.result }}
+          P1: ${{ needs.batch1.outputs.result }}
+          P2: ${{ needs.batch2.outputs.result }}
+          P3: ${{ needs.batch3.outputs.result }}
+          P4: ${{ needs.batch4.outputs.result }}
+          P5: ${{ needs.batch5.outputs.result }}
+          P6: ${{ needs.batch6.outputs.result }}
+          P7: ${{ needs.batch7.outputs.result }}
+          P8: ${{ needs.batch8.outputs.result }}
+          P9: ${{ needs.batch9.outputs.result }}
+          P10: ${{ needs.batch10.outputs.result }}
+          P11: ${{ needs.batch11.outputs.result }}
+        run: .venv/bin/python -u recovery3.py deliver
