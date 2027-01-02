@@ -1,0 +1,68 @@
+name: Retry b on 247 archived stories
+on:
+  push:
+    paths: ['.github/workflows/compare247b.yml']
+permissions: {contents: read, actions: read}
+jobs:
+  verify:
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1,6,9]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 frozen.py
+        env:
+          READ_TOKEN: ${{ github.token }}
+          SLICE: ${{ matrix.slice }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+      - name: Validate B without delivery credentials
+        run: |
+          uv sync --locked
+          EVENT=test TOKEN='' CHAT='' .venv/bin/python -u native_b.py
+      - name: Start BGE-M3, Qwen3 and Gemma 4 on the GitHub runner
+        timeout-minutes: 14
+        run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in qwen3:8b gemma4:12b; do
+            if docker exec llm ollama pull "$m" >/tmp/model 2>&1; then
+              case "$m" in
+                bge-m3) echo BGE=yes >> "$GITHUB_ENV" ;;
+                qwen3:8b) echo JUDGE=yes >> "$GITHUB_ENV" ;;
+                gemma4:12b) echo GEMMA=yes >> "$GITHUB_ENV" ;;
+              esac
+            else
+              echo "::warning::Could not load $m"
+            fi
+          done
+      - name: Generate and verify without sending
+        env:
+          TOKEN: ''
+          CHAT: ''
+          EVENT: test
+        run: |
+          test "$JUDGE" = yes
+          test "$GEMMA" = yes
+          .venv/bin/python -u - <<'PY'
+          import native_b as n,horizon_morning as h,json,time
+          h.ready=True
+          h.deadline=time.time()+145*60
+          groups=json.load(open('frozen.json'))
+          for c in groups:
+              for d in c:d['t']=h.dt.datetime.fromisoformat(d['t'])
+          data=n.daily(groups)
+          h.repair_summaries(data)
+          assert sum(map(len,groups))==sum(map(len,data))
+          for c in data:
+              d=c[0]
+              print('Result',json.dumps([[h.link(x) for x in c],d.get('reason'),d.get('title'),d.get('retry_round',0)],ensure_ascii=False))
+          print('Complete',len(groups),len(data))
+          PY
