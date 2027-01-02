@@ -84,6 +84,14 @@ jobs:
           CHAT: ${{ github.event_name == 'schedule' && secrets.TELEGRAM_CHAT_ID || '' }}
           EVENT: ${{ github.event_name }}
         run: .venv/bin/python -u native_b.py
+      - name: Save per-source decisions without prompts or private data
+        if: always() && github.event_name == 'schedule'
+        uses: actions/upload-artifact@v4
+        with:
+          name: horizon-audit-${{ github.run_id }}
+          path: horizon-audit.jsonl
+          retention-days: 30
+          if-no-files-found: warn
       - uses: actions/cache/save@v4
         if: always() && github.event_name == 'schedule' && hashFiles('.digest-state/terms') != ''
         with:
