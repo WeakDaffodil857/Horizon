@@ -505,7 +505,7 @@ def render(clusters,end,missing,omitted=0):
 
 def processing_deadline(now):
     # A queue delay must never consume the generation budget.
-    return now.timestamp()+295*60
+    return now.timestamp()+5*3600
 
 def checked_cards(groups):
     approved=[c for c in groups if c[0].get('verified') and c[0].get('title','').strip()]
@@ -517,7 +517,7 @@ def run(native_preview=None, daily=None):
     global deadline,ready
     now=dt.datetime.now(msk)
     target=now.replace(hour=8,minute=0,second=0,microsecond=0)
-    end=target-dt.timedelta(minutes=285 if daily else 105)
+    end=target-dt.timedelta(minutes=300 if daily else 105)
     deadline=processing_deadline(now)
     ready=os.getenv('GEMMA')=='yes'
     if test:
@@ -550,8 +550,9 @@ def run(native_preview=None, daily=None):
         report=''.join(render(bulky,end,[]))
         assert report.count('href=')==200 and '<blockquote expandable>' in report
         assert int(re.search(r'≈ (\d+) мин',report)[1])<=10
-        for hour,minute in [(3,17),(9,38),(10,6),(9,37)]:
+        for hour,minute in [(3,0),(3,17),(9,38),(10,6),(9,37)]:
             launch=now.replace(hour=hour,minute=minute)
+            assert processing_deadline(launch)==(launch+dt.timedelta(hours=5)).timestamp()
             assert processing_deadline(launch)-launch.timestamp()-16*60>4*3600
         try:checked_cards([[dict(d,title='')]]*89)
         except SystemExit:pass
