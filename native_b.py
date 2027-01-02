@@ -72,17 +72,7 @@ async def native(groups):
             ordered.append(c)
     assert len(ordered)==len(groups)
     for pos in range(0,len(ordered),4):
-        part=ordered[pos:pos+4]
-        data={str(i):[evidence(c)[:2300],c[0]['candidate']] for i,c in enumerate(part) if c[0].get('candidate')}
-        if not data or time.time()>h.deadline-100:continue
-        votes=h.gem('Пары [пост, выжимка]. MULTI_REPORT — несколько источников одного события, сверяй с совокупностью, не допускай домыслов о причинности. При неоднозначности, кто совершил действие и в отношении кого, верни NO. OK только если все утверждения следуют из поста без изменения субъекта, действия, времени, чисел, охвата, уверенности или статуса. Реклама AD. ДТП, убийства, сплетни, светская хроника OMIT. Иначе NO.',data,list(data),8)
-        for k,(b,s) in data.items():
-            d=part[int(k)][0]
-            if votes.get(k) in ('AD','OMIT'):d['drop']=True
-            elif (votes.get(k)=='OK' and len(s)<=240 and re.search('[а-яё]',s,re.I)
-                  and h.facts(s)<=h.facts(b) and not re.search(r'https?://|t\.me/|@\w+',s)
-                  and not s.endswith(('…','...')) and s.casefold().rstrip('.') not in b.casefold()):
-                d.update(title=s,verified=True)
+        h.review(ordered[pos:pos+4],0)
     return ordered
 
 def daily(groups):
@@ -90,12 +80,16 @@ def daily(groups):
     # Rotate through topics so a slow run cannot starve the smaller sections.
     queues=[[c for c in groups if c[0]['cat']==cat] for cat in h.ORDER]
     work=[q[i] for i in range(max(map(len,queues),default=0)) for q in queues if i<len(q)]
-    for c in work:c[0].update(title='',detail='')
+    for c in work:
+        c[0].update(title='',detail='',evidence=evidence(c)[:2300])
     if work and not h.ready:raise SystemExit('Gemma unavailable')
     for pos in range(0,len(work),6):
         if time.time()>h.deadline-420:break
         try:asyncio.run(native(work[pos:pos+6]))
-        except Exception as exc:print('Native batch error',type(exc).__name__)
+        except Exception as exc:
+            for c in work[pos:pos+6]:
+                if not c[0].get('verified') and not c[0].get('drop'):
+                    h.decision(c,'ERROR',0,stage='generation',error=type(exc).__name__)
         print('B processed',min(pos+6,len(work)),len(work),flush=True)
     return sorted(work,key=lambda c:c[0].get('score',-1),reverse=True)
 
@@ -121,6 +115,19 @@ if __name__=='__main__':
             cards,missed=h.checked_cards(daily(replay))
             assert len(cards)==count and not missed
             print('Delayed start simulation passed',count)
+        bad=dict(sample[0][0],evidence='',verified=False,title='',body='ЦБ снизил ставку на 2 процента',candidate='ЦБ снизил ставку на 3 процента')
+        h.review([[bad]],0)
+        assert bad['reason']=='NUMBER'
+        calls=[]
+        def feedback(task,data,keys,limit):
+            if limit==301:
+                calls.append(data['0'][2])
+                return {'0':'Ставка ЦБ снизилась на 2 процента'}
+            return {'0':'ROLE' if len(calls)==1 else 'OK'}
+        h.gem=feedback
+        h.repair_summaries([[bad]])
+        assert bad['verified'] and calls==[h.REASONS['NUMBER'],h.REASONS['ROLE']]
+        print('Audit retry passed')
         # Shared names alone are not sufficient. A fourth, independent event stays separate.
         h.gem=lambda task,data,keys,limit:{k:('KEEP' if 'редактор' in str(data[k]) else 'SAME') for k in keys}
         stories=[dict(sample[1][0],cat='Новости' if not i else 'Технологии',num=str(i+1),body='Acme Example '+detail)
