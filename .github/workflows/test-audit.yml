@@ -1,0 +1,56 @@
+name: Audit regression with no Telegram access
+on:
+  push:
+    paths: ['.github/workflows/test-audit.yml']
+permissions: {contents: read}
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+      - name: Validate B without delivery credentials
+        run: |
+          uv sync --locked
+          EVENT=test TOKEN='' CHAT='' .venv/bin/python -u native_b.py
+      - name: Start BGE-M3 and Gemma 4 on the GitHub runner
+        continue-on-error: true
+        timeout-minutes: 14
+        run: |
+          docker run -d --name llm --memory=14g --cpus=4 -e OLLAMA_NO_CLOUD=1 -p 127.0.0.1:11434:11434 ollama/ollama:latest
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:11434/
+          for m in gemma4:12b; do
+            if docker exec llm ollama pull "$m" >/tmp/model 2>&1; then
+              if [ "$m" = bge-m3 ]; then echo BGE=yes >> "$GITHUB_ENV"; else echo GEMMA=yes >> "$GITHUB_ENV"; fi
+            else
+              echo "::warning::Could not load $m"
+            fi
+          done
+      - name: Verify X coverage without delivery
+        env:
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          TOKEN: ''
+          CHAT: ''
+          EVENT: test
+        run: |
+          .venv/bin/python -u - <<'PY'
+          import native_b as n, horizon_morning as h, time
+          h.ready=True
+          h.deadline=time.time()+1800
+          end=h.dt.datetime.now(h.msk)
+          rows=h.collect_x(end-h.dt.timedelta(hours=24),end,[])
+          print('Counts',len(rows),len({r[1] for r in rows}))
+          assert rows
+          t,user,num,b,_=rows[0]
+          d=dict(name=user,num=num,cat='X',body=h.clean(b),t=t,title='',candidate='Added 9999999')
+          h.review([[d]],0)
+          assert d['reason']=='LANG'
+          h.repair_summaries([[d]])
+          print('Test X verdict',d['reason'],bool(d.get('verified')))
+          assert d.get('verified') or d.get('drop')
+          PY
