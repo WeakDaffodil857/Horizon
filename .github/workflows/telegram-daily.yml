@@ -16,15 +16,15 @@ jobs:
     timeout-minutes: 345
     permissions: {}
     steps:
-      - name: Wait for the 03:15 Moscow collection cutoff without credentials
+      - name: Wait for the 02:35 Moscow runner warm-up without credentials
         if: github.event_name == 'schedule' && github.run_attempt == 1
         run: |
           python3 -u - <<'PY'
           import datetime as dt, time
           now=dt.datetime.now(dt.timezone(dt.timedelta(hours=3)))
-          cutoff=now.replace(hour=3,minute=15,second=0,microsecond=0)
+          cutoff=now.replace(hour=2,minute=35,second=0,microsecond=0)
           if now.hour>=21:cutoff+=dt.timedelta(days=1)
-          print('Collection cutoff',cutoff)
+          print('Runner warm-up',cutoff)
           time.sleep(max(0,(cutoff-now).total_seconds()))
           PY
   digest:
@@ -65,6 +65,16 @@ jobs:
               echo "::warning::Could not load $m"
             fi
           done
+      - name: Start the digest at 03:00 Moscow time
+        if: github.event_name == 'schedule' && github.run_attempt == 1
+        run: |
+          python3 -u - <<'PY'
+          import datetime as dt, time
+          now=dt.datetime.now(dt.timezone(dt.timedelta(hours=3)))
+          start=now.replace(hour=3,minute=0,second=0,microsecond=0)
+          print('Processing start',start)
+          time.sleep(max(0,(start-now).total_seconds()))
+          PY
       - name: Send the scheduled native B digest
         if: github.event_name == 'schedule' && github.run_attempt == 1
         env:
