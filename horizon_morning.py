@@ -1,3 +1,4 @@
+import verifier as reviewer
 import datetime as dt
 import html, json, os, re, time
 from urllib import request, error
@@ -425,6 +426,8 @@ REASONS={
     'AD':'Реклама','OMIT':'Исключённая тема','NO_TEXT':'Нет текста публикации',
     'OK':'Проверено','FAILED':'Нет подтверждённой выжимки','MERGED':'Объединено с другим сообщением',
 }
+REASONS.update(reviewer.RULES)
+
 def record(event,**fields):
     # This repository is public. Never log the prompt, original text, profile or response.
     if not test:
@@ -441,9 +444,11 @@ def check_candidate(source,text):
     if not text:return 'EMPTY'
     if re.search(r'https?://|t\.me/|@\w+',text):return 'LINK'
     if not re.search('[а-яё]',text,re.I):return 'LANG'
-    if not facts(text)<=facts(source):return 'NUMBER'
+    if not facts(text)<=facts(re.sub(r'(?m)^\[\d+\] ','',source)):return 'NUMBER'
     if len(text)>300 or text.endswith(('…','...',':',',')):return 'LENGTH'
     if text.casefold().rstrip('.') in source.casefold():return 'COPY'
+
+    return reviewer.guard(source,text)
 
 def review(batch,attempt):
     pairs={}
@@ -461,7 +466,7 @@ def review(batch,attempt):
         for k in pairs:decision(batch[int(k)],'TIME',attempt)
         return
     try:
-        votes=gem('Оцени каждую пару [источник, выжимка]. MULTI_REPORT объединяет несколько источников. OK только если всё следует из текста. Отсутствие второстепенных деталей допустимо. Ошибка числа, даты или единицы NUMBER, перепутаны стороны ROLE, статус, отрицание или уверенность STATUS, охват или время SCOPE, плохой перевод LANG, домысел или неверный смысл MEANING. AD только для рекламы с продвижением, OMIT только ДТП, убийства, сплетни или светская хроника. Анонсы функций сами по себе не реклама.',pairs,list(pairs),9)
+        votes=reviewer.ask(call,reviewer.AUDIT,pairs,['OK','AD','OMIT','NUMBER','ROLE','STATUS','SCOPE','LANG','MEANING','CAUSE','MIX'],210)
     except Exception as exc:
         for k in pairs:decision(batch[int(k)],'ERROR',attempt,stage='audit',error=type(exc).__name__)
         return
@@ -469,8 +474,8 @@ def review(batch,attempt):
         c=batch[int(k)]
         d=c[0]
         v=votes.get(k)
-        if v not in ('OK','AD','OMIT','NUMBER','ROLE','STATUS','SCOPE','LANG','MEANING'):v='REVIEW'
-        decision(c,v,attempt)
+        if v not in ('OK','AD','OMIT','NUMBER','ROLE','STATUS','SCOPE','LANG','MEANING','CAUSE','MIX'):v='REVIEW'
+        decision(c,v,attempt,judge=reviewer.MODEL)
         if v in ('AD','OMIT'):d['drop']=True
         if v=='OK':d.update(title=s,verified=True)
 
@@ -495,12 +500,15 @@ def repair_summaries(clusters):
                 d=c[0]
                 data[str(i)]=[d.get('evidence') or d['body'][:2300],d.get('candidate','')[:350],REASONS[d['reason']]]
             try:
-                texts=gem('Для каждого ID даны [источник, неудачный вариант, что исправить]. Исправь именно указанную ошибку, сверяясь с источником. Перескажи на русском, без ссылок и @ников. Сохрани сомнения, отрицание, числа и роли. Вопрос оставь вопросом. Не придумывай контекст. '+('Одно короткое предложение, только ключевой проверяемый факт.' if attempt>1 else 'До 25 слов.'),data,list(data),301)
+                texts=gem(reviewer.GUIDE+' Для каждого ID даны [источник, неудачный вариант, что исправить]. Исправь именно указанную ошибку, сверяясь с источником. Перескажи на русском, без ссылок и @ников. Сохрани сомнения, отрицание, числа и роли. Вопрос оставь вопросом. Не придумывай контекст. '+('Одно короткое предложение, только ключевой проверяемый факт.' if attempt>1 else 'До 25 слов.'),data,list(data),301)
             except Exception as exc:
                 for c in batch:decision(c,'ERROR',attempt,stage='rewrite',error=type(exc).__name__)
                 continue
-            for i,c in enumerate(batch):c[0]['candidate']=texts.get(str(i),'')
-            review(batch,attempt)
+            for i,c in enumerate(batch):
+                c[0]['candidate']=texts.get(str(i),'')
+                c[0]['retry_round']=attempt
+        for offset in range(0,len(todo),3):
+            review([c for c in todo[offset:offset+3] if c[0].get('retry_round')==attempt],attempt)
 
 def extras(clusters):
     profile=os.getenv('PROFILE','').strip()[:3000]
