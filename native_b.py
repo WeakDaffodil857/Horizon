@@ -115,7 +115,7 @@ if __name__=='__main__':
             cards,missed=h.checked_cards(daily(replay))
             assert len(cards)==count and not missed
             print('Delayed start simulation passed',count)
-        bad=dict(sample[0][0],verified=False,title='',body='ЦБ снизил ставку на 2 процента',candidate='ЦБ снизил ставку на 3 процента')
+        bad=dict(sample[0][0],evidence='',verified=False,title='',body='ЦБ снизил ставку на 2 процента',candidate='ЦБ снизил ставку на 3 процента')
         h.review([[bad]],0)
         assert bad['reason']=='NUMBER'
         calls=[]
