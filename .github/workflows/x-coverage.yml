@@ -1,0 +1,27 @@
+name: Check saved X coverage
+on:
+  push:
+    paths: ['.github/workflows/x-coverage.yml']
+permissions: {contents: read}
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json,os,urllib.request as u,collections
+          def get(path):
+              req=u.Request('https://api.apify.com/v2/acts/coregent~x-tweet-scraper/runs/last/'+path+'?status=SUCCEEDED',headers={'Authorization':'Bearer '+os.environ['APIFY_TOKEN']})
+              with u.urlopen(req,timeout=60) as f:return json.load(f)
+          users=json.load(open('data/x-sources.json'))['sources']['twitter']['users']
+          rows=get('dataset/items')
+          print('Counts',[(name,sum(r.get('author_username','').lower()==name.lower() for r in rows)) for name in users])
+          s=get('key-value-store/records/RUN_SUMMARY')
+          for k,v in s.items():
+              print('Field',k,type(v).__name__,v if type(v) in (int,bool) else (list(v[0]) if isinstance(v,list) and v and isinstance(v[0],dict) else list(v) if isinstance(v,dict) else ''))
+          PY
